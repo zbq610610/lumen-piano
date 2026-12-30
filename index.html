@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#070b10">
+  <meta name="color-scheme" content="dark">
+  <title>LUMEN — 钢琴，在夜色中流动</title>
+  <meta name="description" content="LUMEN 是一间可以导入 MIDI 的沉浸式钢琴可视化空间。让音符以光的形式落下，安静地听完一首曲子。">
+  <meta property="og:title" content="LUMEN — 钢琴，在夜色中流动">
+  <meta property="og:description" content="导入 MIDI，让每一个音符成为看得见的光。">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#mainStage">跳到演奏区</a>
+
+  <svg class="svg-sprite" width="0" height="0" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="i-upload" viewBox="0 0 24 24">
+        <path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5"/>
+        <path d="M4.5 15.5v2.2A2.3 2.3 0 0 0 6.8 20h10.4a2.3 2.3 0 0 0 2.3-2.3v-2.2"/>
+      </symbol>
+      <symbol id="i-download" viewBox="0 0 24 24">
+        <path d="M12 4v15m0 0 5-5m-5 5-5-5"/>
+      </symbol>
+      <symbol id="i-expand" viewBox="0 0 24 24">
+        <path d="M9 4.5H4.5V9M15 4.5h4.5V9M9 19.5H4.5V15M15 19.5h4.5V15"/>
+      </symbol>
+      <symbol id="i-close" viewBox="0 0 24 24">
+        <path d="m6.5 6.5 11 11m0-11-11 11"/>
+      </symbol>
+      <symbol id="i-play" viewBox="0 0 24 24">
+        <path d="M8.4 5.15c0-.78.86-1.26 1.53-.85l9.1 6.85c.6.45.6 1.35 0 1.8l-9.1 6.85c-.67.4-1.53-.08-1.53-.86V5.15Z" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24">
+        <rect x="6.8" y="5.2" width="3.6" height="13.6" rx="1.1" fill="currentColor" stroke="none"/>
+        <rect x="13.6" y="5.2" width="3.6" height="13.6" rx="1.1" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="i-back10" viewBox="0 0 24 24">
+        <path d="M4.1 12a7.9 7.9 0 1 0 2.3-5.6L4 8.7" stroke-width="1.35"/>
+        <path d="M4 4.6v4.3h4.3" stroke-width="1.35"/>
+        <text x="12.1" y="15" text-anchor="middle" font-family="Manrope, Segoe UI, sans-serif" font-size="7.8" font-weight="600" fill="currentColor" stroke="none">10</text>
+      </symbol>
+      <symbol id="i-forward10" viewBox="0 0 24 24">
+        <path d="M19.9 12a7.9 7.9 0 1 1-2.3-5.6L20 8.7" stroke-width="1.35"/>
+        <path d="M20 4.6v4.3h-4.3" stroke-width="1.35"/>
+        <text x="11.9" y="15" text-anchor="middle" font-family="Manrope, Segoe UI, sans-serif" font-size="7.8" font-weight="600" fill="currentColor" stroke="none">10</text>
+      </symbol>
+      <symbol id="i-loop" viewBox="0 0 24 24">
+        <path d="m17 2.7 3.4 3.4L17 9.5"/>
+        <path d="M3.7 12V9.6a3.5 3.5 0 0 1 3.5-3.5h13.1"/>
+        <path d="m7 21.3-3.3-3.4L7 14.5"/>
+        <path d="M20.3 12v2.4a3.5 3.5 0 0 1-3.5 3.5H3.7"/>
+      </symbol>
+      <symbol id="i-volume" viewBox="0 0 24 24">
+        <path d="M4 9.4h3.3L12 5.4v13.2l-4.7-4H4a.8.8 0 0 1-.8-.8V10.2a.8.8 0 0 1 .8-.8Z"/>
+        <path d="M15.2 9a4.4 4.4 0 0 1 0 6M17.8 6.5a8 8 0 0 1 0 11"/>
+      </symbol>
+      <symbol id="i-muted" viewBox="0 0 24 24">
+        <path d="M4 9.4h3.3L12 5.4v13.2l-4.7-4H4a.8.8 0 0 1-.8-.8V10.2a.8.8 0 0 1 .8-.8Z"/>
+        <path d="m15.4 9.2 5.2 5.6m0-5.6-5.2 5.6"/>
+      </symbol>
+      <symbol id="i-soundwave" viewBox="0 0 24 24">
+        <path d="M4 13.5v-3M8 16V8M12 19V5M16 16.5v-9M20 13.5v-3"/>
+      </symbol>
+      <symbol id="i-chevron" viewBox="0 0 24 24">
+        <path d="m7.5 10 4.5 4.5 4.5-4.5"/>
+      </symbol>
+      <symbol id="i-library" viewBox="0 0 24 24">
+        <path d="M4 6.5h16M4 12h16M4 17.5h10"/>
+        <circle cx="18.4" cy="17.5" r="0.9" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M5 12h13m0 0-4.5-4.5M18 12l-4.5 4.5"/>
+      </symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24">
+        <rect x="5.5" y="10.5" width="13" height="9.5" rx="2"/>
+        <path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <div class="ambient" aria-hidden="true">
+    <div class="ambient__vignette"></div>
+  </div>
+
+  <div class="app" id="app" data-state="paused">
+    <header class="topbar">
+      <button class="brand" id="brandHome" type="button" aria-label="LUMEN 首页">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <circle cx="16" cy="16" r="14.25" fill="none" stroke="currentColor" stroke-opacity=".25"/>
+          <path d="M10.2 7.2v14.1M15.8 10.8v10.5M21.4 14.4v6.9" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+          <circle cx="21.4" cy="8.2" r="1.15" fill="currentColor"/>
+        </svg>
+        <span class="brand-name">LUMEN</span>
+        <span class="brand-tail"><span>Piano</span><span>in light</span></span>
+      </button>
+
+      <nav class="topnav" aria-label="主要导航">
+        <button type="button" data-open-drawer="library">曲目</button>
+        <span class="nav-dot" aria-hidden="true"></span>
+        <button type="button" data-open-drawer="sound">音色</button>
+      </nav>
+
+      <div class="top-actions">
+        <button class="btn btn--import" id="importBtn" type="button" aria-label="导入 MIDI 文件">
+          <svg class="icon" aria-hidden="true"><use href="#i-upload"></use></svg>
+          <span>导入 MIDI</span>
+        </button>
+        <button class="icon-button topbar-fullscreen" id="fullscreenBtn" type="button" aria-label="全屏放映" title="全屏放映">
+          <svg class="icon" aria-hidden="true"><use href="#i-expand"></use></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="stage" id="mainStage">
+      <canvas id="stageCanvas" role="img" aria-label="钢琴音符瀑布可视化画面"></canvas>
+      <div class="stage__veil" aria-hidden="true"></div>
+
+      <section class="hero" aria-label="当前曲目信息">
+        <p class="hero__eyebrow">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="trackKicker">NO. 01 · LUMEN ORIGINAL</span>
+        </p>
+        <div class="hero__title-row" id="heroTitleRow">
+          <h1 class="hero__title" id="trackTitle">Nocturne <em>in</em> D<span class="flat">♭</span></h1>
+          <p class="hero__zh" id="trackSubtitle">夜之序曲</p>
+        </div>
+        <dl class="hero__meta" id="trackMeta">
+          <div><dt>KEY</dt><dd id="metaKey">D♭ Major</dd></div>
+          <div><dt>TEMPO</dt><dd id="metaTempo">76 BPM</dd></div>
+          <div><dt>METER</dt><dd id="metaMeter">4/4</dd></div>
+        </dl>
+        <button class="hero__cue" id="listenCue" type="button" aria-label="播放当前曲目并开启声音">
+          <span class="cue-line" aria-hidden="true"></span>
+          <span>轻触播放，让音符落入夜色</span>
+          <kbd class="cue-key">SPACE</kbd>
+        </button>
+      </section>
+    </main>
+
+    <footer class="transport" aria-label="播放控制">
+      <div class="progress">
+        <input class="range range--progress" id="progressRange" type="range" min="0" max="10000" step="1" value="0" aria-label="播放进度">
+      </div>
+
+      <div class="transport__inner">
+        <div class="transport__left">
+          <div class="timecode" role="group" aria-label="播放时间">
+            <span id="currentTime">00:27</span>
+            <span class="sep" aria-hidden="true">/</span>
+            <span id="durationTime">01:23</span>
+          </div>
+          <div class="volume-group">
+            <button class="icon-button" id="muteBtn" type="button" aria-label="静音" title="静音（M）">
+              <svg class="icon icon-volume-on" aria-hidden="true"><use href="#i-volume"></use></svg>
+              <svg class="icon icon-volume-off" aria-hidden="true"><use href="#i-muted"></use></svg>
+            </button>
+            <input class="range range--volume" id="volumeRange" type="range" min="0" max="100" step="1" value="78" aria-label="音量">
+          </div>
+        </div>
+
+        <div class="transport__center">
+          <button class="transport__skip" id="backBtn" type="button" aria-label="后退 10 秒" title="后退 10 秒（←）">
+            <svg class="icon" aria-hidden="true"><use href="#i-back10"></use></svg>
+          </button>
+          <button class="transport__play" id="playBtn" type="button" aria-label="播放" title="播放 / 暂停（空格）">
+            <svg class="icon icon-play" aria-hidden="true"><use href="#i-play"></use></svg>
+            <svg class="icon icon-pause" aria-hidden="true"><use href="#i-pause"></use></svg>
+          </button>
+          <button class="transport__skip" id="forwardBtn" type="button" aria-label="前进 10 秒" title="前进 10 秒（→）">
+            <svg class="icon" aria-hidden="true"><use href="#i-forward10"></use></svg>
+          </button>
+        </div>
+
+        <div class="transport__right">
+          <button class="transport__option" id="loopBtn" type="button" aria-label="循环播放" aria-pressed="false" title="循环播放（L）">
+            <svg class="icon" aria-hidden="true"><use href="#i-loop"></use></svg>
+            <span>循环</span>
+          </button>
+          <button class="sound-pill" id="soundBtn" type="button" aria-label="调整音色与画面，当前音色：音乐厅">
+            <svg class="icon sound-pill__icon" aria-hidden="true"><use href="#i-soundwave"></use></svg>
+            <span class="sound-pill__label">音色</span>
+            <strong id="soundLabel">音乐厅</strong>
+            <svg class="icon sound-pill__chevron" aria-hidden="true"><use href="#i-chevron"></use></svg>
+          </button>
+          <button class="icon-button transport-library" id="libraryBtn" type="button" aria-label="打开曲目图书馆" title="曲目图书馆">
+            <svg class="icon" aria-hidden="true"><use href="#i-library"></use></svg>
+          </button>
+        </div>
+      </div>
+    </footer>
+
+    <div class="drawer-layer" id="drawerLayer" aria-hidden="true">
+      <div class="drawer-scrim" id="drawerScrim"></div>
+      <div class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle" tabindex="-1">
+        <div class="drawer__head">
+          <div>
+            <p class="drawer__kicker" id="drawerKicker">THE COLLECTION</p>
+            <h2 class="drawer__title" id="drawerTitle">选择一段夜色</h2>
+          </div>
+          <button class="icon-button drawer__close" id="drawerClose" type="button" aria-label="关闭面板">
+            <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+          </button>
+        </div>
+
+        <div class="drawer__body" id="drawerBody">
+          <section class="drawer-panel" id="panelLibrary" aria-label="曲目图书馆">
+            <p class="drawer__lead">三首原创小品，或带你自己的 MIDI 乐谱进来。选一首，让今晚慢下来。</p>
+            <div class="track-list" id="libraryList"></div>
+
+            <div class="local-section" id="localSection" hidden>
+              <p class="section-label"><span>YOUR MIDI</span><span class="section-line" aria-hidden="true"></span></p>
+              <div class="track-list" id="localList"></div>
+            </div>
+
+            <div class="import-tile">
+              <div class="import-tile__icon" aria-hidden="true">
+                <svg class="icon"><use href="#i-upload"></use></svg>
+              </div>
+              <div class="import-tile__copy">
+                <strong>带上你的乐谱</strong>
+                <span>支持标准 MIDI 文件 · .mid / .midi</span>
+              </div>
+              <button class="btn btn--small" id="drawerImportBtn" type="button">选择文件</button>
+            </div>
+            <p class="import-foot">
+              <a href="sample-midi/lumen-nocturne.mid" download="Lumen - Nocturne in Db.mid">下载示例 MIDI<svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg></a>
+              <span aria-hidden="true">·</span>
+              <span>所有文件只在本机解析，不会上传</span>
+            </p>
+          </section>
+
+          <section class="drawer-panel" id="panelSound" aria-label="声音与画面设置" hidden>
+            <p class="drawer__lead">调整音色与光线的步伐，找到今晚最舒服的距离。</p>
+
+            <div class="setting-group">
+              <div class="setting-head">
+                <span class="section-label">音色</span>
+                <span class="section-en">TIMBRE</span>
+              </div>
+              <div class="sound-list" id="soundList" role="radiogroup" aria-label="音色"></div>
+            </div>
+
+            <div class="setting-group">
+              <div class="setting-head">
+                <span class="section-label">下落速度</span>
+                <span class="setting-value" id="speedValue">1.00×</span>
+              </div>
+              <div class="slider-wrap">
+                <input class="range range--line" id="speedRange" type="range" min="0.65" max="1.5" step="0.05" value="1" aria-label="音符下落速度">
+                <div class="slider-legend"><span>舒缓</span><span>灵动</span></div>
+              </div>
+            </div>
+
+            <div class="setting-group">
+              <div class="setting-head">
+                <span class="section-label">画面细节</span>
+                <span class="section-en">DETAILS</span>
+              </div>
+              <label class="switch-row">
+                <span><strong>循环播放</strong><small>曲终之后，让旋律再从开头流淌</small></span>
+                <input id="loopToggle" type="checkbox" role="switch">
+                <span class="switch-track" aria-hidden="true"></span>
+              </label>
+              <label class="switch-row">
+                <span><strong>氛围微尘</strong><small>音符落下时，扬起很轻的光尘</small></span>
+                <input id="particlesToggle" type="checkbox" role="switch" checked>
+                <span class="switch-track" aria-hidden="true"></span>
+              </label>
+              <label class="switch-row">
+                <span><strong>琴键音名</strong><small>在 C 音白键上标出八度</small></span>
+                <input id="labelsToggle" type="checkbox" role="switch" checked>
+                <span class="switch-track" aria-hidden="true"></span>
+              </label>
+            </div>
+
+            <div class="shortcut-card" role="group" aria-label="键盘快捷键">
+              <span class="shortcut"><kbd>Space</kbd> 播放 / 暂停</span>
+              <span class="divider" aria-hidden="true"></span>
+              <span class="shortcut"><kbd>←</kbd><kbd>→</kbd> 进退 10 秒</span>
+              <span class="divider" aria-hidden="true"></span>
+              <span class="shortcut"><kbd>L</kbd> 循环</span>
+            </div>
+          </section>
+        </div>
+
+        <div class="drawer__foot">
+          <span class="drawer__foot-brand">LUMEN <i>·</i> PIANO IN LIGHT</span>
+          <button class="text-button" id="resetSettings" type="button" hidden>恢复默认设置</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="drop-overlay" id="dropOverlay" aria-hidden="true">
+      <div class="drop-card">
+        <div class="drop-card__icon" aria-hidden="true">
+          <svg class="icon"><use href="#i-upload"></use></svg>
+        </div>
+        <p class="drop-card__kicker">DROP YOUR SCORE</p>
+        <h2>松开，让乐谱开始流淌</h2>
+        <p>支持标准 MIDI 文件 · .mid / .midi</p>
+      </div>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <input id="fileInput" type="file" accept=".mid,.midi,audio/midi,audio/x-midi,audio/mid" hidden>
+  </div>
+
+  <noscript>
+    <div class="noscript">LUMEN 需要启用 JavaScript 才能让音符落下来。请在浏览器设置中开启后刷新页面。</div>
+  </noscript>
+
+  <script src="js/midi-parser.js"></script>
+  <script src="js/demo-tracks.js"></script>
+  <script src="js/piano-samples.js"></script>
+  <script src="js/audio-engine.js"></script>
+  <script src="js/visualizer.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

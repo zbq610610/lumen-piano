@@ -1,0 +1,1425 @@
+/*!
+ * LUMEN · 2D ice-crystal stage  (v5)
+ * ───────────────────────────────────────────────────────────────────────────
+ * A flat, front-facing Canvas 2D stage. No perspective, no WebGL, no 3D model.
+ * The depth comes from painting: faceted crystal bars with a glass shell and a
+ * hot inner ridge; a lacquered, individually lit keybed; and restrained bloom
+ * from the strike rail. The note field is transparent — the deep blue night
+ * behind it is the CSS ambient gradient.
+ *
+ * Rendering model
+ * · Notes are clipped at the strike line and consumed from the front. The
+ *   gradient inside a bar is static: nothing fades as a whole.
+ * · The keybed is painted once into a full-resolution offscreen canvas and
+ *   blitted 1:1 every frame. Only active-key light is painted live.
+ * · Resolution follows devicePixelRatio up to 3× with a 32 MP pixel budget;
+ *   it steps down only when sustained Canvas command cost exceeds 6.8 ms.
+ */
+(function (global) {
+  'use strict';
+
+  const TAU = Math.PI * 2;
+  const BLACK_PCS = new Set([1, 3, 6, 8, 10]);
+  // Ice family: glacier cyan → azure → periwinkle → indigo → pale lilac.
+  const COLOR_STOPS = [
+    { at: 0.0, c: [125, 214, 244] },
+    { at: 0.28, c: [107, 167, 244] },
+    { at: 0.54, c: [123, 137, 246] },
+    { at: 0.76, c: [155, 132, 245] },
+    { at: 1.0, c: [197, 166, 250] }
+  ];
+  const ICE_WHITE = [232, 247, 255];
+  const MAX_PIXELS = 32_000_000;
+  const COST_BUDGET_MS = 6.8;
+
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const hash = (n) => {
+    const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+    return s - Math.floor(s);
+  };
+  const rgba = (c, a) => `rgba(${Math.round(c[0])},${Math.round(c[1])},${Math.round(c[2])},${clamp(a, 0, 1).toFixed(3)})`;
+  const mix = (a, b, t) => [
+    a[0] + (b[0] - a[0]) * t,
+    a[1] + (b[1] - a[1]) * t,
+    a[2] + (b[2] - a[2]) * t
+  ];
+
+  function tintForPitch(midi) {
+    const u = clamp((midi - 21) / 87, 0, 1);
+    for (let i = 1; i < COLOR_STOPS.length; i++) {
+      if (u <= COLOR_STOPS[i].at) {
+        const a = COLOR_STOPS[i - 1];
+        const b = COLOR_STOPS[i];
+        return mix(a.c, b.c, (u - a.at) / (b.at - a.at));
+      }
+    }
+    return COLOR_STOPS[COLOR_STOPS.length - 1].c.slice();
+  }
+
+  function colorBucket(midi) {
+    return clamp(Math.round(((midi - 21) / 87) * (COLOR_STOPS.length - 1)), 0, COLOR_STOPS.length - 1);
+  }
+
+  function roundedRect(ctx, x, y, w, h, radii) {
+    const input = Array.isArray(radii) ? radii : [radii, radii, radii, radii];
+    const limit = Math.max(0, Math.min(w, h) / 2);
+    const tl = clamp(input[0] || 0, 0, limit);
+    const tr = clamp(input[1] || 0, 0, limit);
+    const br = clamp(input[2] || 0, 0, limit);
+    const bl = clamp(input[3] || 0, 0, limit);
+    ctx.beginPath();
+    ctx.moveTo(x + tl, y);
+    ctx.lineTo(x + w - tr, y);
+    if (tr) ctx.arcTo(x + w, y, x + w, y + tr, tr);
+    ctx.lineTo(x + w, y + h - br);
+    if (br) ctx.arcTo(x + w, y + h, x + w - br, y + h, br);
+    ctx.lineTo(x + bl, y + h);
+    if (bl) ctx.arcTo(x, y + h, x, y + h - bl, bl);
+    ctx.lineTo(x, y + tl);
+    if (tl) ctx.arcTo(x, y, x + tl, y, tl);
+    ctx.closePath();
+  }
+
+  // Ice prism silhouette: clipped shoulders + clipped feet.
+  function crystalPath(ctx, x, y, w, h, topCut, bottomCut) {
+    const ct = clamp(topCut, 0, Math.min(w, h) * 0.3);
+    const cb = clamp(bottomCut, 0, Math.min(w, h) * 0.22);
+    ctx.beginPath();
+    ctx.moveTo(x + ct, y);
+    ctx.lineTo(x + w - ct, y);
+    ctx.lineTo(x + w, y + ct);
+    ctx.lineTo(x + w, y + h - cb);
+    ctx.lineTo(x + w - cb, y + h);
+    ctx.lineTo(x + cb, y + h);
+    ctx.lineTo(x, y + h - cb);
+    ctx.lineTo(x, y + ct);
+    ctx.closePath();
+  }
+
+  function diamondPath(ctx, cx, cy, rx, ry) {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - ry);
+    ctx.lineTo(cx + rx, cy);
+    ctx.lineTo(cx, cy + ry);
+    ctx.lineTo(cx - rx, cy);
+    ctx.closePath();
+  }
+
+  function lowerBound(notes, time) {
+    let lo = 0;
+    let hi = notes.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (notes[mid].start < time) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  class PianoVisualizer {
+    constructor(canvas, options = {}) {
+      this.canvas = canvas;
+      this.ctx = canvas.getContext('2d', { alpha: true, desynchronized: false });
+      this.track = null;
+      this.notes = [];
+      this.w = 0;
+      this.h = 0;
+      this.dpr = 1;
+      this.nativeDpr = 1;
+      this.geom = null;
+      this.maxDuration = 0;
+      this.speed = 1;
+      this.showParticles = options.particles !== false;
+      this.showLabels = options.labels !== false;
+      this.prefersReducedMotion = !!(global.matchMedia && global.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+      this._keyboardCache = null;
+      this._quality = 1;
+      this._autoQuality = true;
+      this._perfSum = 0;
+      this._perfCount = 0;
+      this._perfAvg = 0;
+      this._nowSec = 0;
+      this._glowSprites = this._buildGlowSprites();
+
+      this._onResize = () => this.resize();
+      if (global.ResizeObserver) {
+        this._resizeObserver = new ResizeObserver(this._onResize);
+        this._resizeObserver.observe(canvas.parentElement || canvas);
+      }
+      global.addEventListener('resize', this._onResize, { passive: true });
+      this.resize();
+      this._watchDevicePixelRatio();
+    }
+
+    _watchDevicePixelRatio() {
+      if (!global.matchMedia) return;
+      if (this._dprQuery && this._dprListener) {
+        if (this._dprQuery.removeEventListener) this._dprQuery.removeEventListener('change', this._dprListener);
+        else if (this._dprQuery.removeListener) this._dprQuery.removeListener(this._dprListener);
+      }
+      this._dprQuery = global.matchMedia(`(resolution: ${global.devicePixelRatio || 1}dppx)`);
+      this._dprListener = () => {
+        this._onResize();
+        this._watchDevicePixelRatio();
+      };
+      if (this._dprQuery.addEventListener) this._dprQuery.addEventListener('change', this._dprListener, { once: true });
+      else if (this._dprQuery.addListener) this._dprQuery.addListener(this._dprListener);
+    }
+
+    get qualityInfo() {
+      return {
+        mode: 'canvas2d',
+        cssWidth: this.w,
+        cssHeight: this.h,
+        pixelWidth: this.canvas.width,
+        pixelHeight: this.canvas.height,
+        scale: this.dpr,
+        nativeDpr: this.nativeDpr,
+        quality: this._quality,
+        renderCostMs: this._perfAvg
+      };
+    }
+
+    setTrack(track) {
+      this.track = track || null;
+      this.notes = track ? track.notes : [];
+      this.maxDuration = 0;
+      for (const note of this.notes) {
+        this.maxDuration = Math.max(this.maxDuration, Math.min(note.duration, 12));
+      }
+      this._buildGeometry();
+    }
+
+    setSpeed(value) {
+      this.speed = clamp(Number(value) || 1, 0.6, 1.6);
+    }
+
+    setOptions(options = {}) {
+      if (typeof options.particles === 'boolean') this.showParticles = options.particles;
+      if (typeof options.labels === 'boolean' && options.labels !== this.showLabels) {
+        this.showLabels = options.labels;
+        this._keyboardCache = null;
+      }
+    }
+
+    /** Called once web fonts have loaded so baked octave markers use Manrope. */
+    refreshCaches() {
+      this._keyboardCache = null;
+    }
+
+    _computeScale(w, h) {
+      const native = Math.max(1, Number(global.devicePixelRatio) || 1);
+      this.nativeDpr = native;
+      let scale = Math.min(native, 3) * this._quality;
+      const pixels = w * h * scale * scale;
+      if (pixels > MAX_PIXELS) scale *= Math.sqrt(MAX_PIXELS / pixels);
+      return clamp(scale, 1, 4);
+    }
+
+    _applyScale(scale) {
+      const bw = Math.max(1, Math.round(this.w * scale));
+      const bh = Math.max(1, Math.round(this.h * scale));
+      this.dpr = scale;
+      if (this.canvas.width !== bw) this.canvas.width = bw;
+      if (this.canvas.height !== bh) this.canvas.height = bh;
+      this._buildGeometry();
+    }
+
+    resize() {
+      const parent = this.canvas.parentElement;
+      if (!parent) return;
+      const rect = parent.getBoundingClientRect();
+      const w = Math.round(rect.width);
+      const h = Math.round(rect.height);
+      if (w < 1 || h < 1) return;
+      const nextScale = this._computeScale(w, h);
+      if (w === this.w && h === this.h && Math.abs(nextScale - this.dpr) < 0.002) return;
+      this.w = w;
+      this.h = h;
+      this._applyScale(nextScale);
+    }
+
+    _buildGeometry() {
+      if (!this.w || !this.h) return;
+      const W = this.w;
+      const H = this.h;
+      const scale = this.dpr;
+      const snap = (v) => Math.round(v * scale) / scale;
+      const compact = W < 680;
+
+      let keyboardH = clamp(H * (compact ? 0.26 : 0.272), H < 340 ? 80 : 96, 218);
+      keyboardH = Math.min(keyboardH, Math.max(80, H * 0.42));
+      const keyboardTop = Math.round(H - keyboardH);
+      const slipH = compact ? 7 : 10;
+      const feltH = compact ? 4 : 5;
+      const railH = slipH + feltH;
+      const keyTop = keyboardTop + railH;
+
+      let rawMin = 108;
+      let rawMax = 21;
+      for (const note of this.notes) {
+        if (note.midi < rawMin) rawMin = note.midi;
+        if (note.midi > rawMax) rawMax = note.midi;
+      }
+      if (!this.notes.length) {
+        rawMin = 36;
+        rawMax = 84;
+      }
+
+      let lo;
+      let hi;
+      if (W >= 1000) {
+        // Full, standard 88-key instrument on desktop: A0–C8, 52 + 36.
+        lo = 21;
+        hi = 108;
+      } else {
+        const minKeys = W < 520 ? 46 : W < 800 ? 54 : 60;
+        lo = Math.max(21, rawMin - 2);
+        hi = Math.min(108, rawMax + 2);
+        if (hi - lo + 1 < minKeys) {
+          const extra = minKeys - (hi - lo + 1);
+          lo -= Math.floor(extra * 0.45);
+          hi += extra - Math.floor(extra * 0.45);
+        }
+        if (lo < 21) {
+          hi = Math.min(108, hi + (21 - lo));
+          lo = 21;
+        }
+        if (hi > 108) {
+          lo = Math.max(21, lo - (hi - 108));
+          hi = 108;
+        }
+        const span = hi - lo + 1;
+        const centeredLo = clamp(Math.round(60 - (span - 1) / 2), 21, 108 - span + 1);
+        if (centeredLo <= rawMin - 1 && centeredLo + span - 1 >= rawMax + 1) lo = centeredLo;
+        hi = lo + span - 1;
+        while (lo > 21 && BLACK_PCS.has(lo % 12)) lo--;
+        while (hi < 108 && BLACK_PCS.has(hi % 12)) hi++;
+      }
+
+      const whitePitches = [];
+      for (let midi = lo; midi <= hi; midi++) {
+        if (!BLACK_PCS.has(midi % 12)) whitePitches.push(midi);
+      }
+      const whiteWidth = W / whitePitches.length;
+      const whites = [];
+      const blacks = [];
+      const keyMap = {};
+
+      whitePitches.forEach((midi, index) => {
+        const x = snap(index * whiteWidth);
+        const x2 = snap((index + 1) * whiteWidth);
+        const key = {
+          midi,
+          isBlack: false,
+          x,
+          w: x2 - x,
+          center: snap((index + 0.5) * whiteWidth),
+          whiteIndex: index,
+          color: tintForPitch(midi),
+          colorIndex: colorBucket(midi)
+        };
+        whites.push(key);
+        keyMap[midi] = key;
+      });
+
+      const blackWidth = whiteWidth * 0.62;
+      for (let midi = lo; midi <= hi; midi++) {
+        if (!BLACK_PCS.has(midi % 12)) continue;
+        const left = keyMap[midi - 1];
+        const right = keyMap[midi + 1];
+        if (!left || !right || left.isBlack || right.isBlack) continue;
+        const center = snap((left.whiteIndex + 1) * whiteWidth);
+        const x = snap(center - blackWidth / 2);
+        const x2 = snap(center + blackWidth / 2);
+        const key = {
+          midi,
+          isBlack: true,
+          x,
+          w: x2 - x,
+          center,
+          whiteIndex: -1,
+          color: tintForPitch(midi),
+          colorIndex: colorBucket(midi)
+        };
+        blacks.push(key);
+        keyMap[midi] = key;
+      }
+
+      const cKeys = whites.filter((key) => key.midi % 12 === 0 && key.whiteIndex > 0);
+      const seam = clamp(whiteWidth * 0.026, 0.52, 1.1);
+      const blackH = Math.max(28, Math.round((H - keyTop) * 0.64));
+
+      this.geom = {
+        keyboardTop,
+        keyboardH: H - keyboardTop,
+        keyTop,
+        railH,
+        slipH,
+        feltH,
+        whiteTop: keyTop,
+        blackTop: keyTop,
+        whiteBottom: H,
+        blackH,
+        seam,
+        whiteWidth,
+        whites,
+        blacks,
+        keyMap,
+        cKeys,
+        lo,
+        hi,
+        compact
+      };
+
+      for (const note of this.notes) {
+        const key = keyMap[note.midi];
+        note._color = key ? key.color : tintForPitch(note.midi);
+        note._colorIndex = key ? key.colorIndex : colorBucket(note.midi);
+        note._isBlack = key ? key.isBlack : false;
+      }
+      this._keyboardCache = null;
+    }
+
+    _trackRenderCost(costMs) {
+      if (!this._autoQuality) return;
+      if (!isFinite(costMs) || costMs > 40) {
+        this._perfSum = 0;
+        this._perfCount = 0;
+        return;
+      }
+      this._perfSum += costMs;
+      this._perfCount += 1;
+      if (this._perfCount < 100) return;
+      const avg = this._perfSum / this._perfCount;
+      this._perfAvg = Math.round(avg * 100) / 100;
+      this._perfSum = 0;
+      this._perfCount = 0;
+      const nativeMin = Math.min(1, this.nativeDpr);
+      if (avg > COST_BUDGET_MS && this.dpr > nativeMin + 0.02 && this._quality > 0.38) {
+        this._quality = Math.max(0.38, this._quality * 0.86);
+        const next = this._computeScale(this.w, this.h);
+        if (Math.abs(next - this.dpr) > 0.02) this._applyScale(next);
+      }
+    }
+
+    /* --------------------------------------------------------------------
+       Bloom sprites — one soft ice-glow plate per palette stop.
+       -------------------------------------------------------------------- */
+    _buildGlowSprites() {
+      const sprites = [];
+      for (const stop of COLOR_STOPS) {
+        const cv = document.createElement('canvas');
+        cv.width = 96;
+        cv.height = 384;
+        const x = cv.getContext('2d');
+        const g = x.createLinearGradient(0, 0, 0, 384);
+        g.addColorStop(0, rgba(stop.c, 0));
+        g.addColorStop(0.2, rgba(stop.c, 0.025));
+        g.addColorStop(0.58, rgba(stop.c, 0.13));
+        g.addColorStop(0.82, rgba(mix(stop.c, ICE_WHITE, 0.28), 0.34));
+        g.addColorStop(0.915, rgba(mix(stop.c, ICE_WHITE, 0.4), 0.48));
+        g.addColorStop(1, rgba(mix(stop.c, ICE_WHITE, 0.55), 0));
+        x.fillStyle = g;
+        x.fillRect(0, 0, 96, 384);
+        x.globalCompositeOperation = 'destination-in';
+        const hg = x.createLinearGradient(0, 0, 96, 0);
+        hg.addColorStop(0, 'rgba(0,0,0,0)');
+        hg.addColorStop(0.22, 'rgba(0,0,0,0.32)');
+        hg.addColorStop(0.5, 'rgba(0,0,0,1)');
+        hg.addColorStop(0.78, 'rgba(0,0,0,0.32)');
+        hg.addColorStop(1, 'rgba(0,0,0,0)');
+        x.fillStyle = hg;
+        x.fillRect(0, 0, 96, 384);
+        sprites.push(cv);
+      }
+      return sprites;
+    }
+
+    /* --------------------------------------------------------------------
+       Keyboard cache — painted once per geometry / DPR / font change.
+       -------------------------------------------------------------------- */
+    _ensureKeyboardCache() {
+      if (this._keyboardCache) return this._keyboardCache;
+      const cache = document.createElement('canvas');
+      const topDev = Math.round(this.geom.keyboardTop * this.dpr);
+      cache.width = this.canvas.width;
+      cache.height = Math.max(1, this.canvas.height - topDev);
+      const c = cache.getContext('2d', { alpha: false });
+      this._paintKeyboardBase(c, topDev);
+      this._keyboardCache = cache;
+      return cache;
+    }
+
+    _paintKeyboardBase(c, topDev) {
+      const g = this.geom;
+      const W = this.w;
+      const H = this.h;
+      const top = g.keyboardTop;
+      const dpr = this.dpr;
+
+      c.save();
+      c.setTransform(dpr, 0, 0, dpr, 0, -topDev);
+      c.beginPath();
+      c.rect(0, top, W, H - top);
+      c.clip();
+      c.imageSmoothingEnabled = true;
+
+      // Blue-black lacquer case beneath the keybed.
+      c.fillStyle = '#02050b';
+      c.fillRect(0, top, W, H - top);
+
+      // ── Ivory ceramic keys: cool sky light at the strike line, warm satin
+      //    ivory through the body, slate shadow toward the player. ──────────
+      for (const key of g.whites) {
+        const kx = key.x + g.seam / 2;
+        const kw = key.w - g.seam;
+        if (kw <= 1) continue;
+        const ky = g.whiteTop;
+        const bottom = g.whiteBottom;
+        const h = bottom - ky;
+        const r = Math.min(4.5, kw * 0.18);
+
+        c.save();
+        roundedRect(c, kx, ky, kw, h, [0, 0, r, r]);
+        c.clip();
+
+        const grad = c.createLinearGradient(0, ky, 0, bottom);
+        grad.addColorStop(0, '#f3f9ff');
+        grad.addColorStop(0.07, '#fcf9f3');
+        grad.addColorStop(0.26, '#f5eee5');
+        grad.addColorStop(0.62, '#ebe2d6');
+        grad.addColorStop(0.88, '#d9d1c7');
+        grad.addColorStop(1, '#cac3ba');
+        c.fillStyle = grad;
+        c.fillRect(kx, ky, kw, h);
+
+        // Cold spill from the ice-blue rail on the back third of the key.
+        const sky = c.createLinearGradient(0, ky, 0, ky + Math.min(64, h * 0.34));
+        sky.addColorStop(0, 'rgba(126,199,255,0.23)');
+        sky.addColorStop(0.35, 'rgba(126,199,255,0.075)');
+        sky.addColorStop(1, 'rgba(126,199,255,0)');
+        c.fillStyle = sky;
+        c.fillRect(kx, ky, kw, Math.min(64, h * 0.34));
+
+        // Recessed shadow just below the key slip.
+        const underRail = c.createLinearGradient(0, ky, 0, ky + 28);
+        underRail.addColorStop(0, 'rgba(2,6,14,0.44)');
+        underRail.addColorStop(0.32, 'rgba(2,6,14,0.16)');
+        underRail.addColorStop(1, 'rgba(2,6,14,0)');
+        c.fillStyle = underRail;
+        c.fillRect(kx, ky, kw, 28);
+
+        // Left ceramic catchlight.
+        const lw = Math.min(6.5, kw * 0.2);
+        const leftGlow = c.createLinearGradient(kx, 0, kx + lw, 0);
+        leftGlow.addColorStop(0, 'rgba(250,253,255,0.58)');
+        leftGlow.addColorStop(0.32, 'rgba(247,251,255,0.2)');
+        leftGlow.addColorStop(1, 'rgba(247,251,255,0)');
+        c.fillStyle = leftGlow;
+        c.fillRect(kx, ky, lw, h);
+
+        // Right falloff and seam.
+        const rw = Math.min(7, kw * 0.22);
+        const rightShade = c.createLinearGradient(kx + kw - rw, 0, kx + kw, 0);
+        rightShade.addColorStop(0, 'rgba(2,6,14,0)');
+        rightShade.addColorStop(1, 'rgba(2,6,14,0.34)');
+        c.fillStyle = rightShade;
+        c.fillRect(kx + kw - rw, ky, rw, h);
+
+        // A narrow satin sheen running the length of the ivory.
+        const sx = kx + kw * 0.56;
+        const sw = Math.max(1.1, kw * 0.22);
+        const sheen = c.createLinearGradient(sx, 0, sx + sw, 0);
+        sheen.addColorStop(0, 'rgba(255,255,255,0)');
+        sheen.addColorStop(0.48, 'rgba(255,255,255,0.11)');
+        sheen.addColorStop(1, 'rgba(255,255,255,0)');
+        c.fillStyle = sheen;
+        c.fillRect(sx, ky + 18, sw, h - 18);
+
+        // Return of light on the front lip.
+        const lip = c.createLinearGradient(0, bottom - 32, 0, bottom);
+        lip.addColorStop(0, 'rgba(229,242,255,0)');
+        lip.addColorStop(0.68, 'rgba(229,242,255,0.1)');
+        lip.addColorStop(1, 'rgba(255,253,246,0.22)');
+        c.fillStyle = lip;
+        c.fillRect(kx, bottom - 32, kw, 32);
+
+        c.restore();
+
+        roundedRect(c, kx + 0.35, ky + 0.35, kw - 0.7, h - 0.7, [0, 0, r, r]);
+        c.strokeStyle = 'rgba(3,7,14,0.72)';
+        c.lineWidth = 0.85;
+        c.stroke();
+      }
+
+      // A single glassy front reflection across the ivory row.
+      c.save();
+      c.beginPath();
+      c.rect(0, g.whiteTop, W, g.whiteBottom - g.whiteTop);
+      c.clip();
+      c.globalCompositeOperation = 'screen';
+      const sweep = c.createLinearGradient(0, H - 102, 0, H - 22);
+      sweep.addColorStop(0, 'rgba(158,214,255,0)');
+      sweep.addColorStop(0.44, 'rgba(158,214,255,0.055)');
+      sweep.addColorStop(0.66, 'rgba(224,243,255,0.115)');
+      sweep.addColorStop(0.82, 'rgba(158,214,255,0.045)');
+      sweep.addColorStop(1, 'rgba(158,214,255,0)');
+      c.fillStyle = sweep;
+      c.fillRect(0, H - 102, W, 80);
+      c.restore();
+
+      // ── Black keys: obsidian blue-black, mirrored crown, icy left bevel. ──
+      for (const key of g.blacks) {
+        const kx = key.x;
+        const kw = key.w;
+        if (kw <= 1) continue;
+        const ky = g.blackTop;
+        const kh = g.blackH;
+        const r = Math.min(2.4, kw * 0.15);
+
+        // Soft contact shadow onto the ivory.
+        c.save();
+        c.shadowColor = 'rgba(0,3,12,0.7)';
+        c.shadowBlur = 12;
+        c.shadowOffsetY = 5.5;
+        c.shadowOffsetX = 1.2;
+        c.fillStyle = '#030710';
+        roundedRect(c, kx, ky, kw, kh, [0, 0, r, r]);
+        c.fill();
+        c.restore();
+
+        c.save();
+        roundedRect(c, kx, ky, kw, kh, [0, 0, r, r]);
+        c.clip();
+
+        const grad = c.createLinearGradient(0, ky, 0, ky + kh);
+        grad.addColorStop(0, '#5a7088');
+        grad.addColorStop(0.045, '#293e56');
+        grad.addColorStop(0.15, '#0d1a2a');
+        grad.addColorStop(0.42, '#060f1b');
+        grad.addColorStop(0.7, '#030912');
+        grad.addColorStop(0.9, '#02060c');
+        grad.addColorStop(1, '#010307');
+        c.fillStyle = grad;
+        c.fillRect(kx, ky, kw, kh);
+
+        // Crown film reflection.
+        const crown = c.createLinearGradient(0, ky, 0, ky + kh * 0.22);
+        crown.addColorStop(0, 'rgba(174,220,255,0.3)');
+        crown.addColorStop(0.2, 'rgba(174,220,255,0.1)');
+        crown.addColorStop(1, 'rgba(174,220,255,0)');
+        c.fillStyle = crown;
+        c.fillRect(kx, ky, kw, kh * 0.22);
+
+        // Cool left bevel and right dark bevel.
+        const lw = Math.min(4, kw * 0.22);
+        const leftEdge = c.createLinearGradient(kx, 0, kx + lw, 0);
+        leftEdge.addColorStop(0, 'rgba(183,230,255,0.46)');
+        leftEdge.addColorStop(0.3, 'rgba(174,224,255,0.16)');
+        leftEdge.addColorStop(1, 'rgba(174,224,255,0)');
+        c.fillStyle = leftEdge;
+        c.fillRect(kx, ky, lw, kh);
+
+        const rw = Math.min(4.2, kw * 0.24);
+        const rightEdge = c.createLinearGradient(kx + kw - rw, 0, kx + kw, 0);
+        rightEdge.addColorStop(0, 'rgba(0,0,0,0)');
+        rightEdge.addColorStop(1, 'rgba(0,0,0,0.68)');
+        c.fillStyle = rightEdge;
+        c.fillRect(kx + kw - rw, ky, rw, kh);
+
+        // A soft window-like vertical gloss on the right half.
+        const vx = kx + kw * 0.57;
+        const vw = Math.max(1.1, kw * 0.16);
+        const vg = c.createLinearGradient(0, ky + 4, 0, ky + kh * 0.63);
+        vg.addColorStop(0, 'rgba(222,243,255,0.22)');
+        vg.addColorStop(0.35, 'rgba(222,243,255,0.09)');
+        vg.addColorStop(1, 'rgba(222,243,255,0)');
+        c.fillStyle = vg;
+        c.fillRect(vx, ky + 4, vw, kh * 0.63);
+
+        // Cold lip above the front edge.
+        const rim = c.createLinearGradient(0, ky + kh - 9, 0, ky + kh);
+        rim.addColorStop(0, 'rgba(102,159,255,0)');
+        rim.addColorStop(1, 'rgba(102,159,255,0.15)');
+        c.fillStyle = rim;
+        c.fillRect(kx, ky + kh - 9, kw, 9);
+
+        c.restore();
+
+        roundedRect(c, kx + 0.35, ky + 0.35, kw - 0.7, kh - 0.7, [0, 0, r, r]);
+        c.strokeStyle = 'rgba(188,220,255,0.14)';
+        c.lineWidth = 0.8;
+        c.stroke();
+
+        // Two hairline crown reflections — the defining lacquer cue.
+        const hlX = kx + Math.min(4, kw * 0.2);
+        const hlW = Math.max(0, kw - Math.min(8, kw * 0.4));
+        c.fillStyle = 'rgba(226,246,255,0.42)';
+        c.fillRect(hlX, ky + 2.4, hlW, 0.9);
+        c.fillStyle = 'rgba(226,246,255,0.13)';
+        c.fillRect(kx + Math.min(3, kw * 0.16), ky + 4.2, Math.max(0, kw - Math.min(6, kw * 0.32)), 0.7);
+      }
+
+      // A single slanted reflection drifts across the lacquer like cold glass.
+      c.save();
+      c.beginPath();
+      c.rect(0, g.keyTop, W, H - g.keyTop);
+      c.clip();
+      c.globalCompositeOperation = 'screen';
+      const diagonal = c.createLinearGradient(W * 0.12, 0, W * 0.42, 0);
+      diagonal.addColorStop(0, 'rgba(200,233,255,0)');
+      diagonal.addColorStop(0.48, 'rgba(200,233,255,0.045)');
+      diagonal.addColorStop(0.58, 'rgba(236,249,255,0.068)');
+      diagonal.addColorStop(0.7, 'rgba(200,233,255,0.032)');
+      diagonal.addColorStop(1, 'rgba(200,233,255,0)');
+      c.fillStyle = diagonal;
+      c.beginPath();
+      c.moveTo(W * 0.31, g.keyTop);
+      c.lineTo(W * 0.51, g.keyTop);
+      c.lineTo(W * 0.25, H);
+      c.lineTo(W * 0.04, H);
+      c.closePath();
+      c.fill();
+      c.restore();
+
+      // Grounding shade at the front lip.
+      const foot = c.createLinearGradient(0, H - 42, 0, H);
+      foot.addColorStop(0, 'rgba(0,0,0,0)');
+      foot.addColorStop(0.62, 'rgba(0,0,0,0.14)');
+      foot.addColorStop(1, 'rgba(1,3,8,0.44)');
+      c.fillStyle = foot;
+      c.fillRect(0, H - 42, W, 42);
+
+      // Baked octave labels (cache is invalidated when Manrope is ready).
+      if (this.showLabels && g.whiteWidth >= 19) {
+        c.font = '500 9.5px Manrope, "Segoe UI", sans-serif';
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        c.fillStyle = 'rgba(14,25,38,0.48)';
+        for (const key of g.whites) {
+          if (key.midi % 12 === 0) c.fillText(`C${Math.floor(key.midi / 12) - 1}`, key.center, H - 15.5);
+        }
+      }
+
+      // ── Lacquered key slip over a deep wine felt strip ────────────────────
+      const slipBottom = top + g.slipH;
+      const slipGrad = c.createLinearGradient(0, top, 0, slipBottom);
+      slipGrad.addColorStop(0, '#273950');
+      slipGrad.addColorStop(0.16, '#101e30');
+      slipGrad.addColorStop(0.5, '#081320');
+      slipGrad.addColorStop(0.84, '#030812');
+      slipGrad.addColorStop(1, '#02050b');
+      c.fillStyle = slipGrad;
+      c.fillRect(0, top, W, g.slipH);
+
+      // Champagne catchlight across the lacquer — a quiet tie to the gold UI.
+      const topLight = c.createLinearGradient(0, 0, W, 0);
+      topLight.addColorStop(0, 'rgba(224,203,165,0.08)');
+      topLight.addColorStop(0.22, 'rgba(234,217,184,0.28)');
+      topLight.addColorStop(0.5, 'rgba(246,230,202,0.44)');
+      topLight.addColorStop(0.78, 'rgba(234,217,184,0.28)');
+      topLight.addColorStop(1, 'rgba(224,203,165,0.08)');
+      c.fillStyle = topLight;
+      c.fillRect(0, top, W, 1);
+
+      const glossY = slipBottom - g.slipH * 0.43;
+      c.fillStyle = 'rgba(150,205,255,0.045)';
+      c.fillRect(0, glossY, W, Math.max(0.8, g.slipH * 0.17));
+      c.fillStyle = 'rgba(0,0,0,0.3)';
+      c.fillRect(0, slipBottom - 1.2, W, 1.2);
+
+      // Deep wine felt with fine deterministic fibres.
+      const feltTop = slipBottom;
+      const feltGrad = c.createLinearGradient(0, feltTop, 0, feltTop + g.feltH);
+      feltGrad.addColorStop(0, '#4e1927');
+      feltGrad.addColorStop(0.36, '#36111e');
+      feltGrad.addColorStop(1, '#1b0711');
+      c.fillStyle = feltGrad;
+      c.fillRect(0, feltTop, W, g.feltH);
+
+      c.save();
+      c.beginPath();
+      c.rect(0, feltTop, W, g.feltH);
+      c.clip();
+      let fibreSeed = 104729;
+      const fibreRandom = () => {
+        fibreSeed = (fibreSeed * 1664525 + 1013904223) >>> 0;
+        return fibreSeed / 4294967296;
+      };
+      const fibreCount = Math.max(60, Math.round(W * 0.55));
+      for (let i = 0; i < fibreCount; i++) {
+        const fx = fibreRandom() * W;
+        const fy = feltTop + fibreRandom() * g.feltH;
+        const fh = Math.max(0.5, 0.6 + fibreRandom() * 1.2);
+        c.fillStyle = fibreRandom() > 0.5
+          ? `rgba(255,178,196,${(0.035 + fibreRandom() * 0.06).toFixed(3)})`
+          : `rgba(12,0,5,${(0.09 + fibreRandom() * 0.12).toFixed(3)})`;
+        c.fillRect(fx, fy, Math.max(0.55, 1 / dpr), fh);
+      }
+      c.restore();
+      c.fillStyle = 'rgba(255,198,213,0.18)';
+      c.fillRect(0, feltTop, W, 0.65);
+
+      const feltContact = c.createLinearGradient(0, g.keyTop - 2.4, 0, g.keyTop);
+      feltContact.addColorStop(0, 'rgba(0,0,0,0)');
+      feltContact.addColorStop(1, 'rgba(0,0,0,0.46)');
+      c.fillStyle = feltContact;
+      c.fillRect(0, g.keyTop - 2.4, W, 2.4);
+
+      c.restore();
+    }
+
+    /* --------------------------------------------------------------------
+       Per-frame render
+       -------------------------------------------------------------------- */
+    render(time, nowMs = global.performance.now()) {
+      if (!this.track || !this.geom || !this.ctx || !this.w) return;
+      const startedAt = global.performance.now();
+      const ctx = this.ctx;
+      const W = this.w;
+      const H = this.h;
+      const geom = this.geom;
+      const top = geom.keyboardTop;
+      const t = clamp(time, 0, this.track.duration);
+      const fallTime = 4.65 / clamp(this.speed, 0.6, 1.6);
+      const scale = top / fallTime;
+      const nowSec = this.prefersReducedMotion ? 0 : nowMs / 1000;
+      this._nowSec = nowSec;
+
+      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 1;
+      ctx.imageSmoothingEnabled = true;
+
+      const notes = this.notes;
+      const startIndex = lowerBound(notes, t - this.maxDuration - 0.06);
+      const horizon = t + fallTime + 0.4;
+      const activeNotes = [];
+      const upcoming = [];
+      const hits = [];
+      const activeMap = new Map();
+
+      for (let i = startIndex; i < notes.length; i++) {
+        const note = notes[i];
+        if (note.start > horizon) break;
+        if (note.end <= t) continue;
+        const key = geom.keyMap[note.midi];
+        if (!key) continue;
+        if (note.start <= t) {
+          activeNotes.push(note);
+          const age = t - note.start;
+          if (age < 1.95) hits.push(note);
+          const prev = activeMap.get(note.midi);
+          if (!prev) {
+            activeMap.set(note.midi, { note, vel: note.velocity, color: key.color, key });
+          } else {
+            prev.vel = Math.max(prev.vel, note.velocity);
+            if (note.start >= prev.note.start) prev.note = note;
+          }
+        } else if (note.start - t <= fallTime + 0.1) {
+          upcoming.push(note);
+        }
+      }
+
+      // ── Falling ice field, clipped at the rail ─────────────────────────
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, W, top);
+      ctx.clip();
+
+      this._drawBackdrop(ctx);
+      this._drawActiveGlow(ctx, activeMap, hits, t);
+
+      for (const note of activeNotes) this._drawNoteBar(ctx, note, t, scale, nowSec);
+      for (const note of upcoming) this._drawNoteBar(ctx, note, t, scale, nowSec);
+
+      this._drawHitEffects(ctx, hits, t);
+      this._drawEdgeFade(ctx, top);
+
+      ctx.restore();
+
+      // ── Keybed: cached pixel-exact base + live ice light ───────────────
+      this._drawKeyboard(ctx, activeMap);
+
+      this._trackRenderCost(global.performance.now() - startedAt);
+    }
+
+    _drawBackdrop(ctx) {
+      const W = this.w;
+      const top = this.geom.keyboardTop;
+
+      // One broad, elliptical breath of cold blue light above the rail.
+      const radius = Math.max(W * 0.46, top * 0.92);
+      ctx.save();
+      ctx.translate(W * 0.5, top);
+      ctx.scale(1, 0.58);
+      const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, radius);
+      halo.addColorStop(0, 'rgba(92,146,255,0.235)');
+      halo.addColorStop(0.28, 'rgba(60,106,226,0.135)');
+      halo.addColorStop(0.58, 'rgba(28,52,130,0.055)');
+      halo.addColorStop(1, 'rgba(4,8,20,0)');
+      ctx.fillStyle = halo;
+      ctx.fillRect(-W * 1.6, -radius * 2, W * 3.2, radius * 3.2);
+      ctx.restore();
+
+      // Cold mist rising from the key slip, with no pattern or texture.
+      const spillH = Math.min(180, Math.max(72, top * 0.27));
+      const spill = ctx.createLinearGradient(0, top - spillH, 0, top);
+      spill.addColorStop(0, 'rgba(111,168,255,0)');
+      spill.addColorStop(0.55, 'rgba(104,165,255,0.034)');
+      spill.addColorStop(1, 'rgba(153,206,255,0.125)');
+      ctx.fillStyle = spill;
+      ctx.fillRect(0, top - spillH, W, spillH);
+
+      // Restrained halo immediately over the strike rail.
+      const railH = Math.min(34, Math.max(16, top * 0.04));
+      const railGlow = ctx.createLinearGradient(0, top - railH, 0, top);
+      railGlow.addColorStop(0, 'rgba(164,214,255,0)');
+      railGlow.addColorStop(0.62, 'rgba(164,214,255,0.07)');
+      railGlow.addColorStop(1, 'rgba(221,243,255,0.25)');
+      ctx.fillStyle = railGlow;
+      ctx.fillRect(0, top - railH, W, railH);
+
+      // The rail itself: one thin line, brightest at the middle.
+      const lineH = Math.max(1.2, 1.5 / this.dpr);
+      const line = ctx.createLinearGradient(0, 0, W, 0);
+      line.addColorStop(0, 'rgba(190,228,255,0)');
+      line.addColorStop(0.14, 'rgba(190,228,255,0.34)');
+      line.addColorStop(0.5, 'rgba(238,250,255,0.92)');
+      line.addColorStop(0.86, 'rgba(190,228,255,0.34)');
+      line.addColorStop(1, 'rgba(190,228,255,0)');
+      ctx.fillStyle = line;
+      ctx.fillRect(0, top - lineH, W, lineH);
+    }
+
+    _drawActiveGlow(ctx, activeMap, hits, t) {
+      const geom = this.geom;
+      const W = this.w;
+      const top = geom.keyboardTop;
+      let total = 0;
+      let sx = 0;
+      let sr = 0;
+      let sg = 0;
+      let sb = 0;
+
+      for (const entry of activeMap.values()) {
+        const age = Math.max(0, t - entry.note.start);
+        const pulse = 0.28 + 0.72 * Math.exp(-age / 0.9);
+        const weight = entry.vel * pulse;
+        sx += entry.key.center * weight;
+        sr += entry.color[0] * weight;
+        sg += entry.color[1] * weight;
+        sb += entry.color[2] * weight;
+        total += weight;
+      }
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+
+      // Soft horizontal bloom along the rail, pinned to the weighted chord.
+      if (total > 0.01) {
+        const cx = sx / total;
+        const col = [sr / total, sg / total, sb / total];
+        const energy = clamp(total * 0.62 + 0.055, 0, 1);
+        const radius = Math.max(250, W * 0.25);
+        ctx.save();
+        ctx.translate(cx, top);
+        ctx.scale(1, 0.25);
+        const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, radius);
+        grad.addColorStop(0, rgba(mix(col, ICE_WHITE, 0.42), 0.24 * energy));
+        grad.addColorStop(0.25, rgba(col, 0.16 * energy));
+        grad.addColorStop(0.56, rgba(col, 0.055 * energy));
+        grad.addColorStop(1, rgba(col, 0));
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(0, 0, radius, 0, TAU);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // A soft ice-light shaft above every key that is being held.
+      for (const entry of activeMap.values()) {
+        const age = Math.max(0, t - entry.note.start);
+        const pulse = Math.exp(-age / 0.46);
+        const strength = entry.vel * (0.105 + 0.31 * pulse);
+        const beamW = Math.max(7, entry.key.w * 0.82);
+        const beamH = Math.min(top, Math.max(140, top * 0.46));
+        const beam = ctx.createLinearGradient(0, top - beamH, 0, top);
+        beam.addColorStop(0, rgba(entry.color, 0));
+        beam.addColorStop(0.46, rgba(entry.color, strength * 0.24));
+        beam.addColorStop(0.78, rgba(entry.color, strength * 0.66));
+        beam.addColorStop(1, rgba(mix(entry.color, ICE_WHITE, 0.55), strength));
+        ctx.fillStyle = beam;
+        ctx.fillRect(entry.key.center - beamW / 2, top - beamH, beamW, beamH);
+
+        // A narrower filament gives the shaft a frosted-glass core.
+        const coreW = Math.max(1.8, beamW * 0.24);
+        const core = ctx.createLinearGradient(0, top - beamH * 0.7, 0, top);
+        core.addColorStop(0, 'rgba(218,242,255,0)');
+        core.addColorStop(0.62, 'rgba(218,242,255,0.035)');
+        core.addColorStop(1, rgba(mix(entry.color, ICE_WHITE, 0.72), strength * 0.52));
+        ctx.fillStyle = core;
+        ctx.fillRect(entry.key.center - coreW / 2, top - beamH * 0.7, coreW, beamH * 0.7);
+      }
+
+      // Per-hit elliptical halo, ice-white in the centre.
+      for (const note of hits) {
+        const age = t - note.start;
+        if (age < 0 || age > 1.2) continue;
+        const key = geom.keyMap[note.midi];
+        if (!key) continue;
+        const life = age / 1.2;
+        const radius = key.w * (1.3 + age * 1.9);
+        const alpha = Math.pow(1 - life, 2) * 0.34 * note.velocity;
+        const color = mix(key.color, ICE_WHITE, 0.46);
+        ctx.save();
+        ctx.translate(key.center, top);
+        ctx.scale(1, 0.44);
+        const g = ctx.createRadialGradient(0, 0, 0, 0, 0, radius);
+        g.addColorStop(0, rgba(color, alpha));
+        g.addColorStop(0.4, rgba(color, alpha * 0.55));
+        g.addColorStop(1, rgba(key.color, 0));
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, 0, radius, 0, TAU);
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    _drawNoteBar(ctx, note, t, scale, nowSec = 0) {
+      const geom = this.geom;
+      const key = geom.keyMap[note.midi];
+      if (!key) return;
+      const top = geom.keyboardTop;
+      const dpr = this.dpr;
+
+      // Leading edge = note.start; back = note.end. Active notes extend below
+      // the field clip and are eaten from the front, never alpha-faded.
+      const yEnd = top - (note.start - t) * scale;
+      const yStart = top - (note.end - t) * scale;
+      if (yEnd <= 0 || yStart >= top) return;
+      const h = yEnd - yStart;
+      if (h < 0.25) return;
+
+      const col = key.color;
+      const isBlack = key.isBlack;
+      const rawW = key.w * (isBlack ? 0.94 : 0.78);
+      const x0 = Math.round((key.center - rawW / 2) * dpr) / dpr;
+      const x1 = Math.round((key.center + rawW / 2) * dpr) / dpr;
+      const w = x1 - x0;
+      if (w <= 1) return;
+
+      const alpha = clamp(0.925 + note.velocity * 0.065, 0.94, 0.99);
+      const topCut = Math.min(6, w * 0.24);
+      const bottomCut = Math.min(4, w * 0.18);
+      const bright = mix(col, ICE_WHITE, 0.48);
+
+      // 1 · Soft bloom plate behind the crystal.
+      const sprite = this._glowSprites[note._colorIndex] || this._glowSprites[0];
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = clamp(0.52 + note.velocity * 0.25, 0, 0.9);
+      const padX = w * 0.95;
+      const padY = Math.min(26, Math.max(9, h * 0.14));
+      ctx.drawImage(sprite, x0 - padX, yStart - padY, w + padX * 2, h + padY * 2);
+      ctx.restore();
+
+      // 2 · The crystal body. Everything here is clipped by its silhouette.
+      ctx.save();
+      crystalPath(ctx, x0, yStart, w, h, topCut, bottomCut);
+      ctx.clip();
+
+      const grad = ctx.createLinearGradient(0, yStart, 0, yEnd);
+      grad.addColorStop(0, rgba(mix(col, [12, 22, 64], 0.42), alpha * 0.86));
+      grad.addColorStop(0.16, rgba(mix(col, [40, 70, 160], 0.24), alpha * 0.9));
+      grad.addColorStop(0.5, rgba(col, alpha * 0.92));
+      grad.addColorStop(0.8, rgba(mix(col, [165, 224, 255], 0.42), alpha * 0.95));
+      grad.addColorStop(0.94, rgba(bright, alpha * 0.98));
+      grad.addColorStop(1, rgba([255, 255, 255], 1));
+      ctx.fillStyle = grad;
+      ctx.fillRect(x0, yStart, w, h);
+
+      // Left bright facet, right dark facet: the prism reads in 2D.
+      const leftFacet = ctx.createLinearGradient(x0, 0, x0 + w * 0.56, 0);
+      leftFacet.addColorStop(0, 'rgba(228,247,255,0.36)');
+      leftFacet.addColorStop(0.5, 'rgba(177,224,255,0.11)');
+      leftFacet.addColorStop(1, 'rgba(155,210,255,0)');
+      ctx.fillStyle = leftFacet;
+      ctx.beginPath();
+      ctx.moveTo(x0, yStart);
+      ctx.lineTo(x0 + w * 0.3, yStart);
+      ctx.lineTo(x0 + w * 0.56, yEnd);
+      ctx.lineTo(x0, yEnd);
+      ctx.closePath();
+      ctx.fill();
+
+      const rightFacet = ctx.createLinearGradient(x0 + w * 0.55, 0, x1, 0);
+      rightFacet.addColorStop(0, 'rgba(7,13,46,0)');
+      rightFacet.addColorStop(0.5, 'rgba(7,13,46,0.19)');
+      rightFacet.addColorStop(1, 'rgba(2,5,20,0.44)');
+      ctx.fillStyle = rightFacet;
+      ctx.beginPath();
+      ctx.moveTo(x0 + w * 0.66, yStart);
+      ctx.lineTo(x1, yStart);
+      ctx.lineTo(x1, yEnd);
+      ctx.lineTo(x0 + w * 0.5, yEnd);
+      ctx.closePath();
+      ctx.fill();
+
+      // Fine cut-lines and triangular fracture glints for the ice character.
+      if (h > 42) {
+        const cutCount = h > 140 ? 3 : h > 80 ? 2 : 1;
+        const lineW = Math.max(0.55, 0.8 / dpr);
+        for (let j = 0; j < cutCount; j++) {
+          const f = 0.12 + (j + 0.4) * 0.25 + hash(note.id * 3.71 + j * 9.2) * 0.055;
+          const fy = yStart + h * f;
+          if (fy < yStart + 12 || fy > yEnd - 24) continue;
+          const lean = (hash(note.id * 2.1 + j) - 0.5) * 0.16;
+          ctx.strokeStyle = 'rgba(225,247,255,0.2)';
+          ctx.lineWidth = lineW;
+          ctx.beginPath();
+          ctx.moveTo(x0 + w * (0.05 + lean), fy);
+          ctx.lineTo(x0 + w * 0.48, fy + Math.min(16, h * 0.024));
+          ctx.stroke();
+
+          ctx.fillStyle = 'rgba(211,242,255,0.07)';
+          ctx.beginPath();
+          ctx.moveTo(x0 + w * 0.18, fy + 7);
+          ctx.lineTo(x0 + w * 0.42, fy + 2);
+          ctx.lineTo(x0 + w * 0.3, fy + 20);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+
+      // Hot central ridge — the beam inside the ice.
+      const ridgeW = Math.max(1.15, w * 0.17);
+      const ridgeX = x0 + w * 0.5 - ridgeW / 2;
+      const ridge = ctx.createLinearGradient(ridgeX, 0, ridgeX + ridgeW, 0);
+      ridge.addColorStop(0, 'rgba(255,255,255,0)');
+      ridge.addColorStop(0.38, 'rgba(224,246,255,0.15)');
+      ridge.addColorStop(0.55, 'rgba(255,255,255,0.46)');
+      ridge.addColorStop(0.7, 'rgba(210,240,255,0.14)');
+      ridge.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = ridge;
+      ctx.fillRect(ridgeX, yStart + 2, ridgeW, Math.max(0, h - 4));
+
+      // Cool glass streak near the left third.
+      const sx = x0 + w * 0.2;
+      const sw = Math.max(1, w * 0.085);
+      const sheen = ctx.createLinearGradient(sx - sw * 0.5, 0, sx + sw * 1.8, 0);
+      sheen.addColorStop(0, 'rgba(244,252,255,0)');
+      sheen.addColorStop(0.48, 'rgba(244,252,255,0.38)');
+      sheen.addColorStop(1, 'rgba(244,252,255,0)');
+      ctx.fillStyle = sheen;
+      ctx.fillRect(sx - sw, yStart + 2, sw * 2.8, Math.max(0, h - 4));
+
+      // Top glass cap (the quiet back end of the bar).
+      const capH = Math.min(22, Math.max(5, h * 0.11));
+      const cap = ctx.createLinearGradient(0, yStart, 0, yStart + capH);
+      cap.addColorStop(0, 'rgba(228,247,255,0.22)');
+      cap.addColorStop(0.3, 'rgba(228,247,255,0.07)');
+      cap.addColorStop(1, 'rgba(228,247,255,0)');
+      ctx.fillStyle = cap;
+      ctx.fillRect(x0, yStart, w, capH);
+      ctx.fillStyle = 'rgba(224,245,255,0.45)';
+      ctx.fillRect(x0 + w * 0.2, yStart + 0.6, w * 0.6, Math.max(0.7, 0.9 / dpr));
+
+      // Gem-cut chevron at the far end — one deliberate crystal facet.
+      if (h > 34) {
+        const cutH = Math.min(30, h * 0.18);
+        ctx.fillStyle = 'rgba(7,14,48,0.16)';
+        ctx.beginPath();
+        ctx.moveTo(x0 + w * 0.3, yStart);
+        ctx.lineTo(x1 - w * 0.3, yStart);
+        ctx.lineTo(x0 + w * 0.5, yStart + cutH);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(233,249,255,0.3)';
+        ctx.lineWidth = Math.max(0.6, 0.85 / dpr);
+        ctx.beginPath();
+        ctx.moveTo(x0 + w * 0.3, yStart + 1);
+        ctx.lineTo(x0 + w * 0.5, yStart + cutH);
+        ctx.lineTo(x1 - w * 0.3, yStart + 1);
+        ctx.stroke();
+      }
+
+      // Warm‑white leading edge (never an alpha fade).
+      const leadH = Math.min(30, Math.max(5, h * 0.2));
+      const lead = ctx.createLinearGradient(0, yEnd - leadH, 0, yEnd);
+      lead.addColorStop(0, 'rgba(240,252,255,0)');
+      lead.addColorStop(0.58, 'rgba(235,249,255,0.28)');
+      lead.addColorStop(0.88, 'rgba(250,254,255,0.84)');
+      lead.addColorStop(1, 'rgba(255,255,255,1)');
+      ctx.fillStyle = lead;
+      ctx.fillRect(x0, yEnd - leadH, w, leadH);
+
+      // A travelling glint on longer crystals, deterministic and very quiet.
+      if (h > 46 && !this.prefersReducedMotion) {
+        const cycle = (nowSec * 0.16 + hash(note.id * 2.73) * 0.9) % 1;
+        const gy = yStart + h * (0.12 + cycle * 0.68);
+        const gx = x0 + w * 0.61;
+        const gs = Math.max(2.1, w * 0.22);
+        ctx.fillStyle = 'rgba(245,253,255,0.3)';
+        diamondPath(ctx, gx, gy, gs * 0.38, gs * 1.8);
+        ctx.fill();
+        diamondPath(ctx, gx, gy, gs * 1.15, gs * 0.3);
+        ctx.fill();
+      }
+
+      ctx.restore();
+
+      // 3 · Glass outline: cool at the back, almost white at the leading edge.
+      crystalPath(ctx, x0 + 0.38, yStart + 0.38, w - 0.76, h - 0.76, Math.max(0, topCut - 0.32), Math.max(0, bottomCut - 0.3));
+      const outline = ctx.createLinearGradient(0, yStart, 0, yEnd);
+      outline.addColorStop(0, 'rgba(150,204,255,0.27)');
+      outline.addColorStop(0.55, 'rgba(181,222,255,0.36)');
+      outline.addColorStop(1, 'rgba(249,253,255,0.86)');
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = Math.max(0.7, 1.0 / dpr + 0.28);
+      ctx.stroke();
+    }
+
+    _drawHitEffects(ctx, hits, t) {
+      const geom = this.geom;
+      const top = geom.keyboardTop;
+      const dpr = this.dpr;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+
+      for (const note of hits) {
+        const age = t - note.start;
+        if (age < 0) continue;
+        const key = geom.keyMap[note.midi];
+        if (!key) continue;
+        const cx = key.center;
+        const col = key.color;
+
+        // 1 · A crisp pulse running outward along the ice rail.
+        if (age < 1.05) {
+          const life = age / 1.05;
+          const half = key.w * (0.56 + age * 2.15);
+          const alpha = Math.pow(1 - life, 2) * (0.28 + note.velocity * 0.52);
+          const g = ctx.createLinearGradient(cx - half, 0, cx + half, 0);
+          g.addColorStop(0, rgba(col, 0));
+          g.addColorStop(0.34, rgba(mix(col, ICE_WHITE, 0.38), alpha * 0.55));
+          g.addColorStop(0.5, rgba(ICE_WHITE, alpha));
+          g.addColorStop(0.66, rgba(mix(col, ICE_WHITE, 0.38), alpha * 0.55));
+          g.addColorStop(1, rgba(col, 0));
+          ctx.strokeStyle = g;
+          ctx.lineWidth = Math.max(1, 1.7 / dpr);
+          ctx.beginPath();
+          ctx.moveTo(cx - half, top - 1.6);
+          ctx.lineTo(cx + half, top - 1.6);
+          ctx.stroke();
+        }
+
+        // 2 · A four-point star glint for the first half second.
+        if (age < 0.56) {
+          const q = age / 0.56;
+          const fade = Math.pow(1 - q, 2.2) * (0.4 + note.velocity * 0.45);
+          const s = key.w * (0.9 + q * 0.7);
+          ctx.save();
+          ctx.translate(cx, top - 1.6);
+          ctx.fillStyle = rgba(mix(col, ICE_WHITE, 0.72), fade);
+          diamondPath(ctx, 0, 0, s * 1.7, Math.max(0.85, s * 0.075));
+          ctx.fill();
+          diamondPath(ctx, 0, -s * 0.43, Math.max(0.85, s * 0.08), s * 1.35);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        if (!this.showParticles) continue;
+
+        // 3 · Deterministic ice dust and tiny shards rising from the hit.
+        for (let i = 0; i < 6; i++) {
+          const seed = (note.id + 1) * 7.13 + i * 31.71;
+          const r1 = hash(seed + 0.7);
+          const r2 = hash(seed + 4.4);
+          const r3 = hash(seed + 9.8);
+          const r4 = hash(seed + 2.3);
+          const kind = i % 3;
+          const life = (kind === 2 ? 1.15 : 0.86) + r1 * (kind === 2 ? 0.62 : 0.68);
+          const p = age / life;
+          if (p <= 0 || p >= 1) continue;
+          const ease = 1 - Math.pow(1 - p, 2.3);
+          const drift = (r2 - 0.5) * key.w * (2.5 + p * 3.6);
+          const x = cx + drift + Math.sin(p * 5.4 + r3 * 10) * key.w * 0.18;
+          const y = top - 4 - (24 + r3 * 102) * ease;
+          const fade = Math.pow(1 - p, 1.5) * (0.4 + note.velocity * 0.42);
+          const size = (0.65 + r1 * 1.6) * (1 - p * 0.24);
+
+          if (kind === 0) {
+            // Soft ice mote.
+            ctx.fillStyle = rgba(mix(col, ICE_WHITE, 0.58), fade * 0.85);
+            ctx.beginPath();
+            ctx.arc(x, y, size, 0, TAU);
+            ctx.fill();
+          } else if (kind === 1) {
+            // Short sparkling shard with a fading tail.
+            ctx.strokeStyle = rgba(mix(col, ICE_WHITE, 0.52), fade * 0.72);
+            ctx.lineWidth = Math.max(0.65, 1.05 / dpr);
+            ctx.beginPath();
+            ctx.moveTo(x, y);
+            ctx.lineTo(x - drift * 0.075, y + size * 4.4 + p * 6);
+            ctx.stroke();
+            ctx.fillStyle = rgba(ICE_WHITE, fade);
+            ctx.beginPath();
+            ctx.arc(x, y, Math.max(0.65, size * 0.68), 0, TAU);
+            ctx.fill();
+          } else {
+            // Four-point glint.
+            ctx.fillStyle = rgba(mix(col, ICE_WHITE, 0.68), fade);
+            diamondPath(ctx, x, y, size * 0.36, size * 1.85);
+            ctx.fill();
+            diamondPath(ctx, x, y, size * 1.15, size * 0.32);
+            ctx.fill();
+          }
+        }
+      }
+      ctx.restore();
+    }
+
+    _drawEdgeFade(ctx, top) {
+      const W = this.w;
+      const fadeH = Math.min(148, Math.max(66, top * 0.2));
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-out';
+      const topFade = ctx.createLinearGradient(0, 0, 0, fadeH);
+      topFade.addColorStop(0, 'rgba(0,0,0,1)');
+      topFade.addColorStop(0.34, 'rgba(0,0,0,0.74)');
+      topFade.addColorStop(0.73, 'rgba(0,0,0,0.18)');
+      topFade.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = topFade;
+      ctx.fillRect(0, 0, W, fadeH);
+
+      const sideW = Math.min(40, W * 0.05);
+      const left = ctx.createLinearGradient(0, 0, sideW, 0);
+      left.addColorStop(0, 'rgba(0,0,0,0.72)');
+      left.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = left;
+      ctx.fillRect(0, 0, sideW, top);
+      const right = ctx.createLinearGradient(W, 0, W - sideW, 0);
+      right.addColorStop(0, 'rgba(0,0,0,0.72)');
+      right.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = right;
+      ctx.fillRect(W - sideW, 0, sideW, top);
+      ctx.restore();
+    }
+
+    _drawKeyboard(ctx, activeMap) {
+      const g = this.geom;
+      const H = this.h;
+      const dpr = this.dpr;
+      const cache = this._ensureKeyboardCache();
+
+      // Pixel-for-pixel blit of the high-resolution keybed cache.
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(cache, 0, Math.round(g.keyboardTop * dpr));
+      ctx.restore();
+
+      if (!activeMap.size) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const entries = Array.from(activeMap.values()).sort((a, b) => Number(a.key.isBlack) - Number(b.key.isBlack));
+
+      for (const entry of entries) {
+        const key = entry.key;
+        const c = entry.color;
+
+        if (!key.isBlack) {
+          const kx = key.x + g.seam / 2;
+          const kw = key.w - g.seam;
+          const ky = g.whiteTop;
+          const h = g.whiteBottom - ky;
+          const r = Math.min(4.5, kw * 0.18);
+
+          ctx.save();
+          roundedRect(ctx, kx + 0.2, ky + 0.2, kw - 0.4, h - 0.4, [0, 0, r, r]);
+          ctx.clip();
+          const bloomH = Math.min(h * 0.92, 184);
+          const grad = ctx.createLinearGradient(0, ky, 0, ky + bloomH);
+          grad.addColorStop(0, rgba(mix([247,252,255], c, 0.78), 0.98));
+          grad.addColorStop(0.11, rgba(mix([222,243,255], c, 0.55), 0.9));
+          grad.addColorStop(0.25, rgba(mix(c, [178,220,255], 0.3), 0.43));
+          grad.addColorStop(0.48, rgba(c, 0.17));
+          grad.addColorStop(0.71, rgba(c, 0.04));
+          grad.addColorStop(1, rgba(c, 0));
+          ctx.fillStyle = grad;
+          ctx.fillRect(kx, ky, kw, h);
+
+          const hot = ctx.createLinearGradient(0, ky, 0, ky + 14);
+          hot.addColorStop(0, 'rgba(255,254,251,0.64)');
+          hot.addColorStop(1, 'rgba(255,254,251,0)');
+          ctx.fillStyle = hot;
+          ctx.fillRect(kx, ky, kw, 14);
+
+          const side = ctx.createLinearGradient(kx, 0, kx + Math.min(6, kw * 0.2), 0);
+          side.addColorStop(0, 'rgba(247,252,255,0.3)');
+          side.addColorStop(1, 'rgba(247,252,255,0)');
+          ctx.fillStyle = side;
+          ctx.fillRect(kx, ky + 14, Math.min(6, kw * 0.2), h - 14);
+          ctx.restore();
+
+          roundedRect(ctx, kx + 0.5, ky + 0.5, kw - 1, h - 1, [0, 0, r, r]);
+          ctx.strokeStyle = rgba(mix(c, [232,246,255], 0.58), 0.94);
+          ctx.lineWidth = 1.05;
+          ctx.stroke();
+        } else {
+          const kx = key.x;
+          const kw = key.w;
+          const ky = g.blackTop;
+          const kh = g.blackH;
+          const r = Math.min(2.4, kw * 0.15);
+
+          ctx.save();
+          roundedRect(ctx, kx, ky, kw, kh, [0, 0, r, r]);
+          ctx.clip();
+          const grad = ctx.createLinearGradient(0, ky, 0, ky + kh * 0.78);
+          grad.addColorStop(0, rgba(mix([219,241,255], c, 0.68), 0.96));
+          grad.addColorStop(0.14, rgba(mix(c, [34, 58, 120], 0.38), 0.92));
+          grad.addColorStop(0.42, rgba(c, 0.44));
+          grad.addColorStop(0.78, rgba(c, 0.14));
+          grad.addColorStop(1, rgba(c, 0));
+          ctx.fillStyle = grad;
+          ctx.fillRect(kx, ky, kw, kh);
+
+          const hot = ctx.createLinearGradient(0, ky, 0, ky + 10);
+          hot.addColorStop(0, 'rgba(240,251,255,0.52)');
+          hot.addColorStop(1, 'rgba(240,251,255,0)');
+          ctx.fillStyle = hot;
+          ctx.fillRect(kx, ky, kw, 10);
+          ctx.restore();
+
+          roundedRect(ctx, kx + 0.5, ky + 0.4, kw - 1, kh - 0.8, [0, 0, r, r]);
+          ctx.strokeStyle = rgba(mix(c, [236,248,255], 0.54), 0.9);
+          ctx.lineWidth = 1;
+          ctx.stroke();
+
+          ctx.fillStyle = 'rgba(236,249,255,0.7)';
+          ctx.fillRect(kx + Math.min(4, kw * 0.22), ky + 2.3, Math.max(0, kw - Math.min(8, kw * 0.44)), 0.9);
+        }
+
+        // A pressed, lit notch in the felt strip at this key's centre.
+        const markW = key.isBlack ? Math.max(2.2, key.w * 0.2) : Math.max(2.8, key.w * 0.14);
+        const markH = Math.max(1.5, g.feltH * 0.58);
+        const markX = Math.round(key.center * dpr) / dpr - markW / 2;
+        const markY = g.keyboardTop + g.slipH + (g.feltH - markH) / 2;
+        const markGrad = ctx.createLinearGradient(0, markY, 0, markY + markH);
+        markGrad.addColorStop(0, 'rgba(255,254,252,0.94)');
+        markGrad.addColorStop(1, rgba(mix(c, [239,250,255], 0.5), 0.86));
+        ctx.fillStyle = markGrad;
+        ctx.fillRect(markX, markY, markW, markH);
+      }
+    }
+  }
+
+  global.LumenVisualizer = { PianoVisualizer, tintForPitch };
+})(typeof window !== 'undefined' ? window : globalThis);
