@@ -141,9 +141,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, [tabindex]:focus-vis
   overflow: hidden;
   pointer-events: none;
   background:
-    radial-gradient(ellipse 95% 76% at 76% 0%, rgba(28, 45, 86, 0.56) 0%, rgba(10, 18, 36, 0.24) 40%, rgba(4, 8, 16, 0) 70%),
-    radial-gradient(ellipse 85% 72% at 8% 100%, rgba(36, 31, 25, 0.18), rgba(4, 8, 16, 0) 70%),
-    linear-gradient(180deg, #070c17 0%, #050a14 46%, #03060e 100%);
+    linear-gradient(180deg, #070f1d 0%, #040a15 46%, #02050c 100%);
 }
 .ambient__vignette {
   position: absolute;

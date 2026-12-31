@@ -447,7 +447,7 @@
       cache.width = this.canvas.width;
       cache.height = Math.max(1, this.canvas.height - topDev);
       const c = cache.getContext('2d', { alpha: false });
-      this._paintGlassKeyboardBase(c, topDev);
+      this._paintFlatKeyboardBase(c, topDev);
       this._keyboardCache = cache;
       return cache;
     }
@@ -1157,19 +1157,18 @@
       ctx.rect(0, 0, W, top);
       ctx.clip();
 
-      this._drawBackdrop(ctx);
-      this._drawActiveGlow(ctx, activeMap, hits, t);
+      this._drawFlatBackdrop(ctx);
+      this._drawFlatActive(ctx, activeMap, hits, t);
 
-      for (const note of activeNotes) this._drawNoteBar(ctx, note, t, scale, nowSec);
-      for (const note of upcoming) this._drawNoteBar(ctx, note, t, scale, nowSec);
+      for (const note of activeNotes) this._drawFlatNoteBar(ctx, note, t, scale);
+      for (const note of upcoming) this._drawFlatNoteBar(ctx, note, t, scale);
 
-      this._drawHitEffects(ctx, hits, t);
-      this._drawEdgeFade(ctx, top);
+      this._drawFlatHitEffects(ctx, hits, t);
 
       ctx.restore();
 
-      // ── Keybed: cached pixel-exact base + live ice light ───────────────
-      this._drawKeyboard(ctx, activeMap);
+      // ── Keybed: flat, pixel-exact base + flat pressed-key colour swaps ──
+      this._drawFlatKeyboard(ctx, activeMap);
 
       this._trackRenderCost(global.performance.now() - startedAt);
     }
@@ -1751,6 +1750,465 @@
         markGrad.addColorStop(0, 'rgba(255,254,252,0.94)');
         markGrad.addColorStop(1, rgba(mix(c, [239,250,255], 0.5), 0.86));
         ctx.fillStyle = markGrad;
+        ctx.fillRect(markX, markY, markW, markH);
+      }
+    }
+
+    /* ═══════════════════════════════════════════════════════════════════
+       Pure 2D, flat graphic painting
+       No simulated volume, no blur, no bloom, no soft shadows.
+       Hard colour blocks, one-pixel rules and crisp geometric cuts only.
+       ═══════════════════════════════════════════════════════════════════ */
+    _paintFlatKeyboardBase(c, topDev) {
+      const g = this.geom;
+      const W = this.w;
+      const H = this.h;
+      const top = g.keyboardTop;
+      const dpr = this.dpr;
+      const snap = (v) => Math.round(v * dpr) / dpr;
+
+      c.save();
+      c.setTransform(dpr, 0, 0, dpr, 0, -topDev);
+      c.beginPath();
+      c.rect(0, top, W, H - top);
+      c.clip();
+
+      c.fillStyle = '#02050c';
+      c.fillRect(0, top, W, H - top);
+
+      const gap = Math.max(1.0, Math.min(1.35, g.whiteWidth * 0.042));
+
+      // ── White glass, drawn as flat colour planes ─────────────────────────
+      for (const key of g.whites) {
+        const kx = snap(key.x + gap / 2);
+        const kx2 = snap(key.x + key.w - gap / 2);
+        const kw = kx2 - kx;
+        if (kw <= 1) continue;
+        const ky = g.whiteTop;
+        const h = g.whiteBottom - ky;
+        const r = Math.min(3.4, kw * 0.13);
+        const capH = 4;
+        const footH = 6;
+
+        c.save();
+        roundedRect(c, kx, ky, kw, h, [0, 0, r, r]);
+        c.clip();
+        c.fillStyle = '#e9f2fb';
+        c.fillRect(kx, ky, kw, h);
+
+        // Two hairline-thin flat light rules (top cap and front foot).
+        c.fillStyle = '#f9fdff';
+        c.fillRect(kx, ky, kw, capH);
+        c.fillStyle = '#a9c8e5';
+        c.fillRect(kx, ky + capH, kw, 1);
+        c.fillStyle = '#cbdcf0';
+        c.fillRect(kx, ky + h - footH, kw, footH);
+        c.fillStyle = '#eef8ff';
+        c.fillRect(kx, ky + h - footH, kw, 0.9);
+        c.fillStyle = '#ffffff';
+        c.fillRect(kx, ky + h - 1.2, kw, 1.2);
+
+        // Two hairline highlights, kept razor straight.
+        const sx = kx + Math.max(1.6, kw * 0.1);
+        c.fillStyle = 'rgba(255,255,255,0.72)';
+        c.fillRect(sx, ky + capH + 6, Math.max(kw * 0.04, 1.1), Math.max(0, h - capH - footH - 12));
+        c.fillStyle = 'rgba(255,255,255,0.25)';
+        c.fillRect(sx + Math.max(kw * 0.17, 4), ky + capH + 10, Math.max(kw * 0.022, 0.8), Math.max(0, h * 0.22));
+
+        // A single thin shade rule on the right edge.
+        c.fillStyle = 'rgba(11,32,58,0.14)';
+        c.fillRect(kx + kw - Math.max(1.2, kw * 0.045), ky + capH + 1, Math.max(1.2, kw * 0.045), h - capH - 1);
+        c.restore();
+
+        c.strokeStyle = 'rgba(4,15,29,0.72)';
+        c.lineWidth = 0.8;
+        roundedRect(c, kx + 0.25, ky + 0.25, kw - 0.5, h - 0.5, [0, 0, r, r]);
+        c.stroke();
+      }
+
+      // ── Ink-blue glass accidentals, flat cut with a hard drop shadow ─────
+      for (const key of g.blacks) {
+        const kx = snap(key.x);
+        const kx2 = snap(key.x + key.w);
+        const kw = kx2 - kx;
+        if (kw <= 1) continue;
+        const ky = g.blackTop;
+        const kh = g.blackH;
+        const r = Math.min(2.2, kw * 0.14);
+
+        // Crisp, unblurred offset silhouette (classic two-colour print shadow).
+        c.fillStyle = 'rgba(1,4,11,0.58)';
+        roundedRect(c, kx + 1.5, ky + 3, kw, kh, [0, 0, r, r]);
+        c.fill();
+
+        c.save();
+        roundedRect(c, kx, ky, kw, kh, [0, 0, r, r]);
+        c.clip();
+        c.fillStyle = '#0a1a2e';
+        c.fillRect(kx, ky, kw, kh);
+
+        const capH = 4;
+        const footH = 5;
+        c.fillStyle = '#153757';
+        c.fillRect(kx, ky, kw, capH);
+        c.fillStyle = '#061223';
+        c.fillRect(kx, ky + kh - footH, kw, footH);
+        c.fillStyle = '#7ac2f1';
+        c.fillRect(kx, ky + kh - 1.2, kw, 1);
+
+        c.fillStyle = '#82cdff';
+        c.fillRect(kx, ky + 1, Math.max(1, kw * 0.055), kh - 2);
+        c.fillStyle = 'rgba(0,2,7,0.82)';
+        c.fillRect(kx + kw - Math.max(1.2, kw * 0.065), ky + 1, Math.max(1.2, kw * 0.065), kh - 2);
+        c.fillStyle = '#d9f4ff';
+        c.fillRect(kx + kw * 0.22, ky + 1.3, kw * 0.56, 1.4);
+        c.fillStyle = 'rgba(157,220,255,0.16)';
+        c.fillRect(kx + kw * 0.3, ky + capH + 6, Math.max(1.0, kw * 0.045), Math.max(0, kh * 0.25));
+        c.restore();
+
+        c.strokeStyle = 'rgba(110,190,241,0.46)';
+        c.lineWidth = 0.85;
+        roundedRect(c, kx + 0.35, ky + 0.35, kw - 0.7, kh - 0.7, [0, 0, r, r]);
+        c.stroke();
+      }
+
+      if (this.showLabels && g.whiteWidth >= 19) {
+        c.font = '600 9.5px Manrope, "Segoe UI", sans-serif';
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        c.fillStyle = 'rgba(5,24,44,0.62)';
+        for (const key of g.whites) {
+          if (key.midi % 12 === 0) c.fillText(`C${Math.floor(key.midi / 12) - 1}`, key.center, H - 15);
+        }
+      }
+
+      // Cerulean rail, ink-blue slip, flat wine felt: three clean bands.
+      const slipBottom = top + g.slipH;
+      c.fillStyle = '#07172b';
+      c.fillRect(0, top, W, g.slipH);
+      c.fillStyle = '#e6f7ff';
+      c.fillRect(0, top, W, 1.8);
+      c.fillStyle = '#6ba8d7';
+      c.fillRect(0, top + 1.8, W, 1.0);
+      c.fillStyle = '#030811';
+      c.fillRect(0, slipBottom - 1.4, W, 1.4);
+
+      c.fillStyle = '#43182b';
+      c.fillRect(0, slipBottom, W, g.feltH);
+      c.fillStyle = '#a0556b';
+      c.fillRect(0, slipBottom, W, 0.8);
+      c.fillStyle = '#1d0a13';
+      c.fillRect(0, slipBottom + g.feltH - 1, W, 1);
+
+      c.fillStyle = 'rgba(0,3,10,0.42)';
+      c.fillRect(0, g.keyTop, W, 2);
+      c.restore();
+    }
+
+    _drawFlatBackdrop() {
+      // Deliberately empty. The backdrop is the CSS night colour; no vignettes,
+      // soft beams, radial haze or texture are painted into the note field.
+    }
+
+    _drawFlatActive(ctx, activeMap, hits, t) {
+      const top = this.geom.keyboardTop;
+      ctx.save();
+      // Flat vertical ticks: a crisp meter above each held key, no blur.
+      for (const entry of activeMap.values()) {
+        const age = Math.max(0, t - entry.note.start);
+        const pulse = Math.exp(-age / 0.45);
+        const barW = Math.max(2, entry.key.w * 0.12);
+        const h = 34 + entry.vel * (30 + 90 * pulse);
+        ctx.fillStyle = rgba(mix(entry.color, ICE_WHITE, 0.35), 0.22 + 0.28 * pulse);
+        ctx.fillRect(Math.round((entry.key.center - barW / 2) * this.dpr) / this.dpr, top - h, barW, h);
+        ctx.fillStyle = 'rgba(240,252,255,0.8)';
+        ctx.fillRect(Math.round((entry.key.center - barW / 2) * this.dpr) / this.dpr, top - h, barW, 1.5);
+      }
+      ctx.restore();
+    }
+
+    _drawFlatNoteBar(ctx, note, t, scale) {
+      const geom = this.geom;
+      const key = geom.keyMap[note.midi];
+      if (!key) return;
+      const top = geom.keyboardTop;
+      const dpr = this.dpr;
+
+      const yEnd = top - (note.start - t) * scale;
+      const yStart = top - (note.end - t) * scale;
+      if (yEnd <= 0 || yStart >= top) return;
+      const h = yEnd - yStart;
+      if (h < 0.25) return;
+
+      const col = key.color;
+      const isBlack = key.isBlack;
+      const rawW = key.w * (isBlack ? 0.96 : 0.82);
+      const x0 = Math.round((key.center - rawW / 2) * dpr) / dpr;
+      const x1 = Math.round((key.center + rawW / 2) * dpr) / dpr;
+      const w = x1 - x0;
+      if (w <= 1) return;
+      const topCut = Math.min(8, w * 0.3);
+      const bottomCut = Math.min(5, w * 0.2);
+      const white = [244, 253, 255];
+
+      ctx.save();
+      crystalPath(ctx, x0, yStart, w, h, topCut, bottomCut);
+      ctx.clip();
+
+      // Flat two-stop colour body: linear light in the plane, no volume shading.
+      const grad = ctx.createLinearGradient(0, yStart, 0, yEnd);
+      grad.addColorStop(0, rgba(mix(col, [32, 52, 152], 0.56), 1));
+      grad.addColorStop(0.48, rgba(col, 1));
+      grad.addColorStop(0.86, rgba(mix(col, [200, 236, 255], 0.62), 1));
+      grad.addColorStop(1, rgba(white, 1));
+      ctx.fillStyle = grad;
+      ctx.fillRect(x0, yStart, w, h);
+
+      // Two hard complementary facets, flat fills and flat boundaries.
+      ctx.fillStyle = 'rgba(237,251,255,0.28)';
+      ctx.beginPath();
+      ctx.moveTo(x0, yStart);
+      ctx.lineTo(x0 + w * 0.34, yStart);
+      ctx.lineTo(x0 + w * 0.53, yEnd);
+      ctx.lineTo(x0, yEnd);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(7,12,50,0.38)';
+      ctx.beginPath();
+      ctx.moveTo(x0 + w * 0.64, yStart);
+      ctx.lineTo(x1, yStart);
+      ctx.lineTo(x1, yEnd);
+      ctx.lineTo(x0 + w * 0.47, yEnd);
+      ctx.closePath();
+      ctx.fill();
+
+      // One-pixel-cut facet seam.
+      ctx.strokeStyle = 'rgba(236,252,255,0.3)';
+      ctx.lineWidth = Math.max(0.6, 0.8 / dpr);
+      ctx.beginPath();
+      ctx.moveTo(x0 + w * 0.34, yStart);
+      ctx.lineTo(x0 + w * 0.53, yEnd);
+      ctx.stroke();
+
+      // Flat specular bar and bright center ridge (solid blocks, no blur).
+      ctx.fillStyle = 'rgba(255,255,255,0.78)';
+      ctx.fillRect(x0 + w * 0.09, yStart + Math.min(topCut, h * 0.2) + 4, Math.max(1.1, w * 0.055), Math.max(0, h - 16));
+      const ridgeW = Math.max(1.25, w * 0.075);
+      ctx.fillStyle = 'rgba(247,254,255,0.62)';
+      ctx.fillRect(x0 + w * 0.5 - ridgeW / 2, yStart + 2, ridgeW, Math.max(0, h - 4));
+
+      // Flat fracture slashes, deterministic.
+      if (h > 42) {
+        const count = h > 120 ? 2 : 1;
+        ctx.lineWidth = Math.max(0.65, 0.95 / dpr);
+        for (let j = 0; j < count; j++) {
+          const f = 0.2 + j * 0.27 + hash(note.id * 3.71 + j * 9.2) * 0.08;
+          const fy = yStart + h * f;
+          if (fy < yStart + 16 || fy > yEnd - 22) continue;
+          const lean = (hash(note.id * 2.1 + j) - 0.5) * 0.14;
+          ctx.strokeStyle = 'rgba(240,253,255,0.3)';
+          ctx.beginPath();
+          ctx.moveTo(x0 + w * (0.1 + lean), fy);
+          ctx.lineTo(x0 + w * 0.58, fy + Math.min(13, h * 0.024));
+          ctx.stroke();
+        }
+      }
+
+      // Flat gem-cut chevron near the far end.
+      if (h > 28) {
+        const cutH = Math.min(22, Math.max(8, w * 0.62), h * 0.28);
+        ctx.fillStyle = 'rgba(9,19,68,0.34)';
+        ctx.beginPath();
+        ctx.moveTo(x0 + w * 0.29, yStart);
+        ctx.lineTo(x1 - w * 0.29, yStart);
+        ctx.lineTo(x0 + w * 0.5, yStart + cutH);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(245,254,255,0.82)';
+        ctx.lineWidth = Math.max(0.8, 1.05 / dpr);
+        ctx.beginPath();
+        ctx.moveTo(x0 + w * 0.29, yStart + 1);
+        ctx.lineTo(x0 + w * 0.5, yStart + cutH);
+        ctx.lineTo(x1 - w * 0.29, yStart + 1);
+        ctx.stroke();
+      }
+
+      // Razor top edge, solid leading cap, solid white front rule.
+      ctx.fillStyle = 'rgba(248,254,255,0.9)';
+      ctx.fillRect(x0, yStart, w, Math.max(1.3, 1.6));
+      const leadH = Math.min(10, Math.max(4, h * 0.2));
+      ctx.fillStyle = 'rgba(235,250,255,0.96)';
+      ctx.fillRect(x0, yEnd - leadH, w, leadH);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(x0, yEnd - 2, w, 2);
+      ctx.restore();
+
+      // Crisp silhouette: two-colour stroke, no glow.
+      crystalPath(ctx, x0 + 0.7, yStart + 0.7, w - 1.4, h - 1.4, Math.max(1, topCut - 0.4), Math.max(1, bottomCut - 0.4));
+      ctx.strokeStyle = 'rgba(233,250,255,0.96)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      crystalPath(ctx, x0 + 2.0, yStart + 2.0, w - 4, h - 4, Math.max(0.8, topCut - 1.2), Math.max(0.8, bottomCut - 1.2));
+      ctx.strokeStyle = 'rgba(7,20,62,0.36)';
+      ctx.lineWidth = 0.75;
+      ctx.stroke();
+    }
+
+    _drawFlatHitEffects(ctx, hits, t) {
+      const geom = this.geom;
+      const top = geom.keyboardTop;
+      const dpr = this.dpr;
+      ctx.save();
+
+      for (const note of hits) {
+        const age = t - note.start;
+        if (age < 0) continue;
+        const key = geom.keyMap[note.midi];
+        if (!key) continue;
+        const cx = key.center;
+        const col = key.color;
+
+        // Flat rail pulse: a single hard lozenge + white core rule.
+        if (age < 0.62) {
+          const fade = Math.pow(1 - age / 0.62, 2);
+          const halfW = key.w * (0.65 + age * 1.45);
+          ctx.fillStyle = rgba(mix(col, ICE_WHITE, 0.58), fade * 0.88);
+          diamondPath(ctx, cx, top - 1.6, halfW, 2.4);
+          ctx.fill();
+          ctx.fillStyle = rgba(ICE_WHITE, fade);
+          ctx.fillRect(Math.round((cx - halfW * 0.48) * dpr) / dpr, top - 2.6, halfW * 0.96, 1.6);
+        }
+
+        // Crisp four-point cross: two flat rhombi, no shadow or blur.
+        if (age < 0.46) {
+          const q = age / 0.46;
+          const fade = Math.pow(1 - q, 2);
+          const s = key.w * (0.72 + q * 0.55);
+          ctx.fillStyle = rgba(mix(col, ICE_WHITE, 0.72), fade);
+          diamondPath(ctx, cx, top - 2.4, s * 1.8, Math.max(1.0, s * 0.075));
+          ctx.fill();
+          diamondPath(ctx, cx, top - 2.4 - s * 0.25, Math.max(1.0, s * 0.075), s * 1.45);
+          ctx.fill();
+          ctx.fillStyle = 'rgba(255,255,255,0.94)';
+          ctx.fillRect(cx - s * 0.08, top - 2.4 - s * 0.08, s * 0.16, s * 0.16);
+        }
+
+        if (!this.showParticles) continue;
+
+        // Cut-diamond ice dust, crisp and deterministic.
+        for (let i = 0; i < 4; i++) {
+          const seed = (note.id + 1) * 7.13 + i * 31.71;
+          const r1 = hash(seed + 0.7);
+          const r2 = hash(seed + 4.4);
+          const r3 = hash(seed + 9.8);
+          const life = 0.48 + r1 * 0.48;
+          const p = age / life;
+          if (p <= 0 || p >= 1) continue;
+          const ease = 1 - Math.pow(1 - p, 2.2);
+          const drift = (r2 - 0.5) * key.w * (2.0 + p * 2.6);
+          const x = cx + drift + Math.sin(p * 5 + r3 * 9) * key.w * 0.16;
+          const y = top - 4 - (22 + r3 * 82) * ease;
+          const size = (1.0 + r1 * 1.8) * (1 - p * 0.25);
+          const fade = Math.pow(1 - p, 1.5) * (0.52 + note.velocity * 0.4);
+          ctx.fillStyle = rgba(mix(col, ICE_WHITE, 0.62), fade);
+          if (i % 2 === 0) {
+            diamondPath(ctx, x, y, Math.max(0.65, size * 0.46), size * 1.6);
+            ctx.fill();
+            diamondPath(ctx, x, y, size * 1.05, Math.max(0.65, size * 0.32));
+            ctx.fill();
+          } else {
+            const sz = Math.max(1.2, size * 1.25);
+            ctx.fillRect(Math.round(x * dpr) / dpr - sz / 2, Math.round(y * dpr) / dpr - sz / 2, sz, sz);
+          }
+        }
+      }
+      ctx.restore();
+    }
+
+    _drawFlatKeyboard(ctx, activeMap) {
+      const g = this.geom;
+      const dpr = this.dpr;
+      const cache = this._ensureKeyboardCache();
+
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(cache, 0, Math.round(g.keyboardTop * dpr));
+      ctx.restore();
+
+      if (!activeMap.size) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const gap = Math.max(1.0, Math.min(1.35, g.whiteWidth * 0.042));
+      const entries = Array.from(activeMap.values()).sort((a, b) => Number(a.key.isBlack) - Number(b.key.isBlack));
+
+      for (const entry of entries) {
+        const key = entry.key;
+        const col = entry.color;
+
+        if (!key.isBlack) {
+          const kx = Math.round((key.x + gap / 2) * dpr) / dpr;
+          const kx2 = Math.round((key.x + key.w - gap / 2) * dpr) / dpr;
+          const kw = kx2 - kx;
+          const ky = g.whiteTop;
+          const h = g.whiteBottom - ky;
+          const r = Math.min(3.4, kw * 0.13);
+
+          ctx.save();
+          roundedRect(ctx, kx, ky, kw, h, [0, 0, r, r]);
+          ctx.clip();
+          ctx.fillStyle = 'rgba(199,231,255,0.96)';
+          ctx.fillRect(kx, ky, kw, h);
+          ctx.fillStyle = rgba(mix(col, ICE_WHITE, 0.34), 0.98);
+          ctx.fillRect(kx, ky, kw, 4);
+          ctx.fillStyle = 'rgba(255,255,255,0.94)';
+          ctx.fillRect(kx + 1, ky + 1, kw - 2, 1.7);
+          ctx.fillStyle = 'rgba(255,255,255,0.66)';
+          ctx.fillRect(kx + Math.max(1.6, kw * 0.1), ky + 10, Math.max(1.0, kw * 0.04), Math.max(0, h - 24));
+          ctx.fillStyle = rgba(mix(col, ICE_WHITE, 0.55), 0.86);
+          ctx.fillRect(kx, ky + h - 6, kw, 6);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(kx + 1, ky + h - 1.6, kw - 2, 1.2);
+          ctx.restore();
+
+          ctx.strokeStyle = rgba(mix(col, ICE_WHITE, 0.62), 0.98);
+          ctx.lineWidth = 1.5;
+          roundedRect(ctx, kx + 0.6, ky + 0.6, kw - 1.2, h - 1.2, [0, 0, r, r]);
+          ctx.stroke();
+        } else {
+          const kx = Math.round(key.x * dpr) / dpr;
+          const kx2 = Math.round((key.x + key.w) * dpr) / dpr;
+          const kw = kx2 - kx;
+          const ky = g.blackTop;
+          const kh = g.blackH;
+          const r = Math.min(2.2, kw * 0.14);
+
+          ctx.save();
+          roundedRect(ctx, kx, ky, kw, kh, [0, 0, r, r]);
+          ctx.clip();
+          ctx.fillStyle = rgba(mix(col, [12, 26, 54], 0.5), 0.96);
+          ctx.fillRect(kx, ky, kw, kh);
+          ctx.fillStyle = rgba(mix(col, ICE_WHITE, 0.38), 0.95);
+          ctx.fillRect(kx, ky, kw, 4);
+          ctx.fillStyle = 'rgba(255,255,255,0.9)';
+          ctx.fillRect(kx + 1, ky + 1, kw - 2, 1.6);
+          ctx.fillStyle = rgba(mix(col, ICE_WHITE, 0.3), 0.46);
+          ctx.fillRect(kx + kw * 0.18, ky + 10, Math.max(1.0, kw * 0.05), Math.max(0, kh * 0.3));
+          ctx.restore();
+
+          ctx.strokeStyle = rgba(mix(col, ICE_WHITE, 0.5), 0.96);
+          ctx.lineWidth = 1.35;
+          roundedRect(ctx, kx + 0.6, ky + 0.6, kw - 1.2, kh - 1.2, [0, 0, r, r]);
+          ctx.stroke();
+        }
+
+        // Flat lit notch on the wine felt.
+        const markW = key.isBlack ? Math.max(2.2, key.w * 0.2) : Math.max(2.8, key.w * 0.14);
+        const markH = Math.max(1.6, g.feltH * 0.6);
+        const markX = Math.round(key.center * dpr) / dpr - markW / 2;
+        const markY = g.keyboardTop + g.slipH + (g.feltH - markH) / 2;
+        ctx.fillStyle = rgba(mix(col, ICE_WHITE, 0.62), 0.98);
         ctx.fillRect(markX, markY, markW, markH);
       }
     }
