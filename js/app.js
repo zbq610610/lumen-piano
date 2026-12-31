@@ -99,6 +99,14 @@
       this._frame = this._frame.bind(this);
       requestAnimationFrame(this._frame);
 
+      // Keep the falling-note field below the masthead so notes never run
+      // through the track title or metadata.
+      window.addEventListener('resize', () => this._syncFieldTop(), { passive: true });
+      if (window.ResizeObserver && this.dom.hero && this.dom.stage) {
+        this._heroResizeObserver = new ResizeObserver(() => this._syncFieldTop());
+        this._heroResizeObserver.observe(this.dom.hero);
+      }
+
       // Decode the bundled piano samples quietly in the background so the
       // first press of Play is instant, even on slower devices.
       window.setTimeout(() => {
@@ -109,6 +117,7 @@
         document.fonts.ready.then(() => {
           this.visualizer.refreshCaches();
           this.visualizer.resize();
+          this._syncFieldTop();
         }).catch(() => {});
       }
     }
@@ -393,6 +402,16 @@
     /* --------------------------------------------------------------------
        Track selection and MIDI import
        -------------------------------------------------------------------- */
+    _syncFieldTop() {
+      if (!this.visualizer || typeof this.visualizer.setFieldTop !== 'function') return;
+      if (!this.dom.stage || !this.dom.hero) return;
+      const stageRect = this.dom.stage.getBoundingClientRect();
+      const heroRect = this.dom.hero.getBoundingClientRect();
+      if (!stageRect.height) return;
+      const top = Math.max(0, Math.min(stageRect.height * 0.5, Math.ceil(heroRect.bottom - stageRect.top + 16)));
+      this.visualizer.setFieldTop(top);
+    }
+
     updateTrackHero() {
       const track = this.track;
       const titleEl = this.dom.trackTitle;
@@ -413,6 +432,7 @@
       this.dom.metaTempo.textContent = `${track.bpm || 72} BPM`;
       this.dom.metaMeter.textContent = track.timeSigText || '4/4';
       this.dom.canvas.setAttribute('aria-label', `《${track.title}》的钢琴音符瀑布：${track.noteCount} 个音符随旋律落下，并在琴键上亮起。`);
+      this._syncFieldTop();
     }
 
     selectTrack(track, options = {}) {
@@ -918,6 +938,8 @@
     const dom = {
       app: byId('app'),
       canvas: byId('stageCanvas'),
+      stage: byId('mainStage'),
+      hero: document.querySelector('.hero'),
       playBtn: byId('playBtn'),
       backBtn: byId('backBtn'),
       forwardBtn: byId('forwardBtn'),

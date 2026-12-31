@@ -131,6 +131,7 @@
       this.speed = 1;
       this.showParticles = options.particles !== false;
       this.showLabels = options.labels !== false;
+      this.fieldTop = 0;
       this.prefersReducedMotion = !!(global.matchMedia && global.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
       this._keyboardCache = null;
@@ -193,6 +194,12 @@
 
     setSpeed(value) {
       this.speed = clamp(Number(value) || 1, 0.6, 1.6);
+    }
+
+    /** Top of the note field in CSS pixels; set by the layout from the hero. */
+    setFieldTop(value) {
+      const next = Math.max(0, Number(value) || 0);
+      if (Math.abs(next - this.fieldTop) > 0.5) this.fieldTop = next;
     }
 
     setOptions(options = {}) {
@@ -302,20 +309,21 @@
       for (let midi = lo; midi <= hi; midi++) {
         if (!BLACK_PCS.has(midi % 12)) whitePitches.push(midi);
       }
-      const whiteWidth = W / whitePitches.length;
+      const sidePad = W >= 1000 ? Math.min(64, Math.round(W * 0.038)) : (W >= 681 ? Math.round(W * 0.018) : 0);
+      const whiteWidth = (W - sidePad * 2) / whitePitches.length;
       const whites = [];
       const blacks = [];
       const keyMap = {};
 
       whitePitches.forEach((midi, index) => {
-        const x = snap(index * whiteWidth);
-        const x2 = snap((index + 1) * whiteWidth);
+        const x = snap(sidePad + index * whiteWidth);
+        const x2 = snap(sidePad + (index + 1) * whiteWidth);
         const key = {
           midi,
           isBlack: false,
           x,
           w: x2 - x,
-          center: snap((index + 0.5) * whiteWidth),
+          center: snap(sidePad + (index + 0.5) * whiteWidth),
           whiteIndex: index,
           color: tintForPitch(midi),
           colorIndex: colorBucket(midi)
@@ -330,7 +338,7 @@
         const left = keyMap[midi - 1];
         const right = keyMap[midi + 1];
         if (!left || !right || left.isBlack || right.isBlack) continue;
-        const center = snap((left.whiteIndex + 1) * whiteWidth);
+        const center = snap(sidePad + (left.whiteIndex + 1) * whiteWidth);
         const x = snap(center - blackWidth / 2);
         const x2 = snap(center + blackWidth / 2);
         const key = {
@@ -363,6 +371,7 @@
         whiteBottom: H,
         blackH,
         seam,
+        sidePad,
         whiteWidth,
         whites,
         blacks,
@@ -1152,9 +1161,10 @@
       }
 
       // ── Falling ice field, clipped at the rail ─────────────────────────
+      const fieldTop = clamp(this.fieldTop || 0, 0, Math.max(0, top - 80));
       ctx.save();
       ctx.beginPath();
-      ctx.rect(0, 0, W, top);
+      ctx.rect(0, fieldTop, W, top - fieldTop);
       ctx.clip();
 
       this._drawFlatBackdrop(ctx);
@@ -1164,6 +1174,7 @@
       for (const note of upcoming) this._drawFlatNoteBar(ctx, note, t, scale);
 
       this._drawFlatHitEffects(ctx, hits, t);
+      this._drawFlatFieldFade(ctx, fieldTop, top);
 
       ctx.restore();
 
@@ -1793,15 +1804,15 @@
         c.save();
         roundedRect(c, kx, ky, kw, h, [0, 0, r, r]);
         c.clip();
-        c.fillStyle = '#e9f2fb';
+        c.fillStyle = '#e6eff9';
         c.fillRect(kx, ky, kw, h);
 
         // Two hairline-thin flat light rules (top cap and front foot).
-        c.fillStyle = '#f9fdff';
+        c.fillStyle = '#f4faff';
         c.fillRect(kx, ky, kw, capH);
         c.fillStyle = '#a9c8e5';
         c.fillRect(kx, ky + capH, kw, 1);
-        c.fillStyle = '#cbdcf0';
+        c.fillStyle = '#c8d9eb';
         c.fillRect(kx, ky + h - footH, kw, footH);
         c.fillStyle = '#eef8ff';
         c.fillRect(kx, ky + h - footH, kw, 0.9);
@@ -1910,6 +1921,22 @@
       // soft beams, radial haze or texture are painted into the note field.
     }
 
+    _drawFlatFieldFade(ctx, fieldTop, top) {
+      // The masthead owns the band above the field. Notes fade under that
+      // hairline instead of being cut into loose white shards at the clip.
+      const h = Math.min(76, Math.max(36, (top - fieldTop) * 0.19));
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-out';
+      const g = ctx.createLinearGradient(0, fieldTop, 0, fieldTop + h);
+      g.addColorStop(0, 'rgba(0,0,0,1)');
+      g.addColorStop(0.34, 'rgba(0,0,0,0.76)');
+      g.addColorStop(0.72, 'rgba(0,0,0,0.2)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, fieldTop, this.w, h);
+      ctx.restore();
+    }
+
     _drawFlatActive(ctx, activeMap, hits, t) {
       const top = this.geom.keyboardTop;
       ctx.save();
@@ -1918,7 +1945,8 @@
         const age = Math.max(0, t - entry.note.start);
         const pulse = Math.exp(-age / 0.45);
         const barW = Math.max(2, entry.key.w * 0.12);
-        const h = 34 + entry.vel * (30 + 90 * pulse);
+        const room = Math.max(12, top - (this.fieldTop || 0) - 8);
+        const h = Math.min(34 + entry.vel * (30 + 90 * pulse), room);
         ctx.fillStyle = rgba(mix(entry.color, ICE_WHITE, 0.35), 0.22 + 0.28 * pulse);
         ctx.fillRect(Math.round((entry.key.center - barW / 2) * this.dpr) / this.dpr, top - h, barW, h);
         ctx.fillStyle = 'rgba(240,252,255,0.8)';
@@ -1942,7 +1970,10 @@
 
       const col = key.color;
       const isBlack = key.isBlack;
-      const rawW = key.w * (isBlack ? 0.96 : 0.82);
+      // Every falling bar has the same width, whatever colour the key is.
+      // Lanes stay centred on their key, but no note is allowed to look
+      // "bigger" or "smaller" because it belongs to a white or black key.
+      const rawW = geom.whiteWidth * 0.8;
       const x0 = Math.round((key.center - rawW / 2) * dpr) / dpr;
       const x1 = Math.round((key.center + rawW / 2) * dpr) / dpr;
       const w = x1 - x0;

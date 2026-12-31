@@ -1583,3 +1583,142 @@ button:focus-visible, a:focus-visible, input:focus-visible, [tabindex]:focus-vis
     scroll-behavior: auto !important;
   }
 }
+
+/* --------------------------------------------------------------------------
+   v8 · Centered concert masthead
+   The title sits alone in a clean band; notes are clipped below it.
+   -------------------------------------------------------------------------- */
+.stage__veil { background: none; }
+.hero {
+  top: clamp(18px, 3vh, 30px);
+  left: 50%;
+  right: auto;
+  width: min(1030px, calc(100vw - 104px));
+  max-width: none;
+  transform: translateX(-50%);
+  text-align: center;
+}
+.hero__eyebrow {
+  justify-content: center;
+  gap: 10px;
+  margin: 0 0 10px;
+  color: rgba(236, 219, 192, 0.55);
+  font-size: 9px;
+  letter-spacing: 0.34em;
+  text-indent: 0.34em;
+  text-shadow: none;
+}
+.app .status-dot, .app.is-playing .status-dot {
+  width: 4px;
+  height: 4px;
+  box-shadow: none;
+  animation: none;
+}
+.hero__title-row {
+  justify-content: center;
+  align-items: baseline;
+  column-gap: 22px;
+  row-gap: 2px;
+}
+.hero__title {
+  display: block;
+  overflow: visible;
+  max-width: none;
+  margin: 0;
+  font-size: clamp(2.85rem, 4.5vw, 4.15rem);
+  line-height: 1;
+  letter-spacing: -0.015em;
+  text-shadow: none;
+  -webkit-line-clamp: unset;
+}
+.hero__title.is-long {
+  max-width: min(900px, 84vw);
+  margin-inline: auto;
+  font-size: clamp(1.95rem, 3.4vw, 3.15rem);
+  line-height: 1.05;
+}
+.hero__title.is-cjk {
+  max-width: min(900px, 84vw);
+  font-size: clamp(1.9rem, 3.4vw, 3.3rem);
+  line-height: 1.15;
+}
+.hero__title.is-cjk.is-long { font-size: clamp(1.55rem, 2.7vw, 2.45rem); }
+.hero__zh {
+  margin: 0 0 0.22em;
+  padding: 0;
+  border-left: 0;
+  color: rgba(228, 213, 189, 0.68);
+  font-size: clamp(11px, 0.95vw, 14px);
+  letter-spacing: 0.32em;
+  text-indent: 0.32em;
+  text-shadow: none;
+}
+.hero__meta {
+  justify-content: center;
+  gap: 0;
+  margin: 14px 0 0;
+}
+.hero__meta > div { gap: 8px; padding: 0 20px; }
+.hero__meta > div:first-child, .hero__meta > div:last-child {
+  padding-left: 20px;
+  padding-right: 20px;
+}
+.hero__meta dt { color: rgba(235, 221, 200, 0.42); font-size: 8px; letter-spacing: 0.24em; }
+.hero__meta dd { color: rgba(241, 232, 217, 0.74); font-size: 10.5px; }
+.hero__cue { display: none; }
+.hero::after {
+  content: "";
+  display: block;
+  width: min(360px, 42vw);
+  height: 1px;
+  margin: 18px auto 0;
+  background: linear-gradient(90deg, rgba(227, 197, 150, 0), rgba(227, 197, 150, 0.38) 50%, rgba(227, 197, 150, 0));
+}
+.progress {
+  left: clamp(var(--pad-x), 19vw, 300px);
+  right: clamp(var(--pad-x), 19vw, 300px);
+}
+
+@media (max-width: 680px) {
+  .hero {
+    top: 14px;
+    left: 50%;
+    right: auto;
+    width: calc(100vw - 40px);
+    max-width: none;
+    transform: translateX(-50%);
+  }
+  .hero__eyebrow {
+    justify-content: center;
+    gap: 8px;
+    margin: 0 0 9px;
+    font-size: 8px;
+    letter-spacing: 0.2em;
+    text-indent: 0.2em;
+  }
+  .hero__title-row { justify-content: center; column-gap: 12px; row-gap: 3px; }
+  .hero__title, .hero__title.is-long {
+    max-width: calc(100vw - 44px);
+    margin-inline: auto;
+    font-size: clamp(2.25rem, 10.2vw, 3.25rem);
+    line-height: 0.98;
+  }
+  .hero__title.is-long { font-size: clamp(1.7rem, 7.4vw, 2.55rem); line-height: 1.06; }
+  .hero__title.is-cjk { max-width: calc(100vw - 44px); font-size: clamp(1.7rem, 7.5vw, 2.5rem); }
+  .hero__title.is-cjk.is-long { font-size: clamp(1.35rem, 5.8vw, 1.95rem); }
+  .hero__zh {
+    margin: 0 0 0.25em;
+    padding: 0;
+    border-left: 0;
+    font-size: 10.5px;
+    letter-spacing: 0.24em;
+    text-indent: 0.24em;
+  }
+  .hero__meta { justify-content: center; gap: 4px 0; margin: 11px 0 0; }
+  .hero__meta > div { gap: 6px; padding: 0 11px; }
+  .hero__meta > div:first-child, .hero__meta > div:last-child { padding-left: 11px; padding-right: 11px; }
+  .hero__meta dt { font-size: 7px; letter-spacing: 0.15em; }
+  .hero__meta dd { font-size: 9px; letter-spacing: 0.03em; }
+  .hero::after { width: 200px; margin-top: 12px; }
+  .progress { left: 18px; right: 18px; }
+}
