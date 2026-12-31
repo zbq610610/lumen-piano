@@ -447,7 +447,7 @@
       cache.width = this.canvas.width;
       cache.height = Math.max(1, this.canvas.height - topDev);
       const c = cache.getContext('2d', { alpha: false });
-      this._paintKeyboardBase(c, topDev);
+      this._paintGlassKeyboardBase(c, topDev);
       this._keyboardCache = cache;
       return cache;
     }
@@ -772,6 +772,333 @@
     }
 
     /* --------------------------------------------------------------------
+       Glass keybed — polished crystal-white glass and cobalt obsidian glass.
+       Painted once into the offscreen keybed cache. All of the "thickness"
+       comes from hard specular edges and layered 2D gradients, not 3D.
+       -------------------------------------------------------------------- */
+    _paintGlassKeyboardBase(c, topDev) {
+      const g = this.geom;
+      const W = this.w;
+      const H = this.h;
+      const top = g.keyboardTop;
+      const dpr = this.dpr;
+
+      c.save();
+      c.setTransform(dpr, 0, 0, dpr, 0, -topDev);
+      c.beginPath();
+      c.rect(0, top, W, H - top);
+      c.clip();
+      c.imageSmoothingEnabled = true;
+
+      c.fillStyle = '#020610';
+      c.fillRect(0, top, W, H - top);
+
+      // ── Natural keys: crystal-white glass. Cool from the rail down to a
+      //    deep sapphire foot, with razor edges and polished bevels. ─────────
+      for (const key of g.whites) {
+        const kx = key.x + g.seam / 2;
+        const kw = key.w - g.seam;
+        if (kw <= 1) continue;
+        const ky = g.whiteTop;
+        const h = g.whiteBottom - ky;
+        const r = Math.min(4.8, kw * 0.18);
+
+        c.save();
+        roundedRect(c, kx, ky, kw, h, [0, 0, r, r]);
+        c.clip();
+
+        const base = c.createLinearGradient(0, ky, 0, ky + h);
+        base.addColorStop(0, '#f9feff');
+        base.addColorStop(0.065, '#edf9ff');
+        base.addColorStop(0.2, '#d9efff');
+        base.addColorStop(0.44, '#bfdcf5');
+        base.addColorStop(0.7, '#9abfe3');
+        base.addColorStop(0.9, '#7799c0');
+        base.addColorStop(1, '#5979a1');
+        c.fillStyle = base;
+        c.fillRect(kx, ky, kw, h);
+
+        // Cylindrical glass: bright left shoulder, dark right flank.
+        const roll = c.createLinearGradient(kx, 0, kx + kw, 0);
+        roll.addColorStop(0, 'rgba(255,255,255,0.46)');
+        roll.addColorStop(0.055, 'rgba(240,251,255,0.28)');
+        roll.addColorStop(0.2, 'rgba(233,249,255,0.03)');
+        roll.addColorStop(0.52, 'rgba(2,10,26,0)');
+        roll.addColorStop(0.81, 'rgba(3,10,24,0.24)');
+        roll.addColorStop(1, 'rgba(1,5,14,0.66)');
+        c.fillStyle = roll;
+        c.fillRect(kx, ky, kw, h);
+
+        // Light caught inside the glass.
+        const inner = c.createLinearGradient(0, ky + 4, 0, ky + h - 8);
+        inner.addColorStop(0, 'rgba(248,254,255,0.38)');
+        inner.addColorStop(0.22, 'rgba(209,239,255,0.2)');
+        inner.addColorStop(0.55, 'rgba(163,214,255,0.075)');
+        inner.addColorStop(1, 'rgba(155,205,255,0)');
+        c.fillStyle = inner;
+        c.fillRect(kx + kw * 0.18, ky + 2, kw * 0.62, h - 4);
+
+        // Deep shade where the glass enters the lacquer rail.
+        const railShadow = c.createLinearGradient(0, ky, 0, ky + 16);
+        railShadow.addColorStop(0, 'rgba(1,6,16,0.42)');
+        railShadow.addColorStop(0.34, 'rgba(1,6,16,0.18)');
+        railShadow.addColorStop(1, 'rgba(1,6,16,0)');
+        c.fillStyle = railShadow;
+        c.fillRect(kx, ky, kw, 16);
+
+        // Top glass rim.
+        c.fillStyle = 'rgba(250,255,255,0.84)';
+        c.fillRect(kx, ky, kw, 1.1);
+
+        // Hard specular strip (the "polished cut" of the glass).
+        const sx = kx + Math.max(1.4, kw * 0.085);
+        const sw = Math.max(0.9, kw * 0.048);
+        const spec = c.createLinearGradient(0, ky + 2, 0, ky + h - 10);
+        spec.addColorStop(0, 'rgba(255,255,255,0.94)');
+        spec.addColorStop(0.24, 'rgba(247,253,255,0.58)');
+        spec.addColorStop(0.7, 'rgba(230,248,255,0.18)');
+        spec.addColorStop(1, 'rgba(230,248,255,0.02)');
+        c.fillStyle = spec;
+        c.fillRect(sx, ky + 2, sw, h - 12);
+
+        // Thin secondary reflection near the right shoulder.
+        c.fillStyle = 'rgba(231,249,255,0.19)';
+        c.fillRect(kx + kw * 0.71, ky + 12, Math.max(0.65, kw * 0.025), h * 0.53);
+
+        // Thick glass foot: dark interior facet, bright front bevel.
+        const footH = Math.min(32, h * 0.17);
+        const foot = c.createLinearGradient(0, ky + h - footH, 0, ky + h);
+        foot.addColorStop(0, 'rgba(2,8,20,0)');
+        foot.addColorStop(0.5, 'rgba(2,8,20,0.16)');
+        foot.addColorStop(0.82, 'rgba(205,238,255,0.18)');
+        foot.addColorStop(1, 'rgba(235,251,255,0.55)');
+        c.fillStyle = foot;
+        c.fillRect(kx, ky + h - footH, kw, footH);
+        c.fillStyle = 'rgba(255,255,255,0.72)';
+        c.fillRect(kx + 1, ky + h - 1.4, kw - 2, 1.05);
+
+        c.restore();
+
+        // Double bevel: a sharp ice line and a dark ink line inside it.
+        roundedRect(c, kx + 0.4, ky + 0.4, kw - 0.8, h - 0.8, [0, 0, r, r]);
+        c.strokeStyle = 'rgba(214,242,255,0.58)';
+        c.lineWidth = 0.9;
+        c.stroke();
+        roundedRect(c, kx + 1.35, ky + 1.35, kw - 2.7, h - 2.7, [0, 0, Math.max(0, r - 0.8), Math.max(0, r - 0.8)]);
+        c.strokeStyle = 'rgba(2,10,23,0.45)';
+        c.lineWidth = 0.7;
+        c.stroke();
+      }
+
+      // One restrained diagonal reflection across the whole crystal row.
+      c.save();
+      c.beginPath();
+      c.rect(0, g.whiteTop, W, g.whiteBottom - g.whiteTop);
+      c.clip();
+      c.globalCompositeOperation = 'screen';
+      const sweep = c.createLinearGradient(W * 0.06, 0, W * 0.44, 0);
+      sweep.addColorStop(0, 'rgba(205,239,255,0)');
+      sweep.addColorStop(0.47, 'rgba(205,239,255,0.055)');
+      sweep.addColorStop(0.58, 'rgba(245,254,255,0.1)');
+      sweep.addColorStop(0.7, 'rgba(205,239,255,0.036)');
+      sweep.addColorStop(1, 'rgba(205,239,255,0)');
+      c.fillStyle = sweep;
+      c.beginPath();
+      c.moveTo(W * 0.29, g.keyTop);
+      c.lineTo(W * 0.49, g.keyTop);
+      c.lineTo(W * 0.22, H);
+      c.lineTo(W * 0.02, H);
+      c.closePath();
+      c.fill();
+      c.restore();
+
+      // ── Accidentals: polished cobalt obsidian glass. ──────────────────────
+      for (const key of g.blacks) {
+        const kx = key.x;
+        const kw = key.w;
+        if (kw <= 1) continue;
+        const ky = g.blackTop;
+        const kh = g.blackH;
+        const r = Math.min(2.6, kw * 0.15);
+
+        c.save();
+        c.shadowColor = 'rgba(0,2,11,0.86)';
+        c.shadowBlur = 13;
+        c.shadowOffsetY = 6;
+        c.shadowOffsetX = 1.2;
+        c.fillStyle = '#020710';
+        roundedRect(c, kx, ky, kw, kh, [0, 0, r, r]);
+        c.fill();
+        c.restore();
+
+        c.save();
+        roundedRect(c, kx, ky, kw, kh, [0, 0, r, r]);
+        c.clip();
+
+        const base = c.createLinearGradient(0, ky, 0, ky + kh);
+        base.addColorStop(0, '#7eaed6');
+        base.addColorStop(0.028, '#315a83');
+        base.addColorStop(0.1, '#102b48');
+        base.addColorStop(0.3, '#071a32');
+        base.addColorStop(0.6, '#040f20');
+        base.addColorStop(0.86, '#010711');
+        base.addColorStop(1, '#01040b');
+        c.fillStyle = base;
+        c.fillRect(kx, ky, kw, kh);
+
+        const roll = c.createLinearGradient(kx, 0, kx + kw, 0);
+        roll.addColorStop(0, 'rgba(210,242,255,0.46)');
+        roll.addColorStop(0.1, 'rgba(153,216,255,0.17)');
+        roll.addColorStop(0.34, 'rgba(8,24,45,0)');
+        roll.addColorStop(0.78, 'rgba(0,2,8,0.22)');
+        roll.addColorStop(1, 'rgba(0,0,0,0.82)');
+        c.fillStyle = roll;
+        c.fillRect(kx, ky, kw, kh);
+
+        const crown = c.createLinearGradient(0, ky, 0, ky + kh * 0.2);
+        crown.addColorStop(0, 'rgba(219,246,255,0.34)');
+        crown.addColorStop(0.25, 'rgba(188,229,255,0.1)');
+        crown.addColorStop(1, 'rgba(188,229,255,0)');
+        c.fillStyle = crown;
+        c.fillRect(kx, ky, kw, kh * 0.2);
+
+        // Razor crown highlight — the key's defining cut line.
+        c.fillStyle = 'rgba(244,253,255,0.9)';
+        c.fillRect(kx + Math.min(3.4, kw * 0.16), ky + 2.1, Math.max(0, kw - Math.min(6.8, kw * 0.32)), 1.15);
+        c.fillStyle = 'rgba(221,247,255,0.30)';
+        c.fillRect(kx + Math.min(2.2, kw * 0.1), ky + 4.0, Math.max(0, kw - Math.min(4.4, kw * 0.2)), 0.7);
+
+        // Sharp left bevel.
+        c.fillStyle = 'rgba(225,248,255,0.66)';
+        c.fillRect(kx + 0.6, ky + 1.8, Math.max(0.8, kw * 0.042), kh - 4.2);
+        c.fillStyle = 'rgba(162,218,255,0.2)';
+        c.fillRect(kx + Math.max(1.3, kw * 0.08), ky + 3, Math.max(0.55, kw * 0.022), kh * 0.7);
+
+        // An oblique window-reflection cut across the black glass.
+        const slash = c.createLinearGradient(0, ky + 4, 0, ky + kh * 0.48);
+        slash.addColorStop(0, 'rgba(208,243,255,0.22)');
+        slash.addColorStop(0.5, 'rgba(162,220,255,0.07)');
+        slash.addColorStop(1, 'rgba(162,220,255,0)');
+        c.fillStyle = slash;
+        c.beginPath();
+        c.moveTo(kx + kw * 0.54, ky + 4);
+        c.lineTo(kx + kw * 0.76, ky + 4);
+        c.lineTo(kx + kw * 0.41, ky + kh * 0.47);
+        c.lineTo(kx + kw * 0.27, ky + kh * 0.47);
+        c.closePath();
+        c.fill();
+
+        // Lower cold lip and glass base.
+        const lip = c.createLinearGradient(0, ky + kh - 14, 0, ky + kh);
+        lip.addColorStop(0, 'rgba(90,171,255,0)');
+        lip.addColorStop(0.7, 'rgba(103,183,255,0.13)');
+        lip.addColorStop(1, 'rgba(185,230,255,0.3)');
+        c.fillStyle = lip;
+        c.fillRect(kx, ky + kh - 14, kw, 14);
+        c.fillStyle = 'rgba(203,239,255,0.45)';
+        c.fillRect(kx + 1.2, ky + kh - 1.2, kw - 2.4, 0.8);
+
+        c.restore();
+
+        roundedRect(c, kx + 0.45, ky + 0.45, kw - 0.9, kh - 0.9, [0, 0, r, r]);
+        c.strokeStyle = 'rgba(202,238,255,0.38)';
+        c.lineWidth = 0.85;
+        c.stroke();
+      }
+
+      // Grounding at the front lip.
+      const foot = c.createLinearGradient(0, H - 42, 0, H);
+      foot.addColorStop(0, 'rgba(1,4,12,0)');
+      foot.addColorStop(0.6, 'rgba(1,4,12,0.12)');
+      foot.addColorStop(1, 'rgba(1,4,12,0.4)');
+      c.fillStyle = foot;
+      c.fillRect(0, H - 42, W, 42);
+
+      if (this.showLabels && g.whiteWidth >= 19) {
+        c.save();
+        c.font = '600 9.5px Manrope, "Segoe UI", sans-serif';
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        c.fillStyle = 'rgba(228,248,255,0.6)';
+        for (const key of g.whites) {
+          if (key.midi % 12 === 0) c.fillText(`C${Math.floor(key.midi / 12) - 1}`, key.center, H - 15);
+        }
+        c.restore();
+      }
+
+      // Glass rail: polished black slab, crisp ice edge, wine felt beneath.
+      const slipBottom = top + g.slipH;
+      const slipGrad = c.createLinearGradient(0, top, 0, slipBottom);
+      slipGrad.addColorStop(0, '#456480');
+      slipGrad.addColorStop(0.08, '#1a334c');
+      slipGrad.addColorStop(0.34, '#0a1a2c');
+      slipGrad.addColorStop(0.72, '#030c17');
+      slipGrad.addColorStop(1, '#01050c');
+      c.fillStyle = slipGrad;
+      c.fillRect(0, top, W, g.slipH);
+
+      const topLight = c.createLinearGradient(0, 0, W, 0);
+      topLight.addColorStop(0, 'rgba(207,237,255,0.14)');
+      topLight.addColorStop(0.2, 'rgba(222,244,255,0.4)');
+      topLight.addColorStop(0.5, 'rgba(249,254,255,0.76)');
+      topLight.addColorStop(0.8, 'rgba(222,244,255,0.4)');
+      topLight.addColorStop(1, 'rgba(207,237,255,0.14)');
+      c.fillStyle = topLight;
+      c.fillRect(0, top, W, 1.2);
+      c.fillStyle = 'rgba(193,231,255,0.09)';
+      c.fillRect(0, top + 1.7, W, 0.8);
+
+      const railReflect = c.createLinearGradient(0, top + 2, 0, slipBottom - 1);
+      railReflect.addColorStop(0, 'rgba(173,224,255,0)');
+      railReflect.addColorStop(0.42, 'rgba(173,224,255,0.07)');
+      railReflect.addColorStop(0.52, 'rgba(218,244,255,0.06)');
+      railReflect.addColorStop(1, 'rgba(173,224,255,0)');
+      c.fillStyle = railReflect;
+      c.fillRect(0, top + 2, W, Math.max(1, g.slipH - 3));
+      c.fillStyle = 'rgba(0,0,0,0.4)';
+      c.fillRect(0, slipBottom - 1.1, W, 1.1);
+
+      const feltTop = slipBottom;
+      const feltGrad = c.createLinearGradient(0, feltTop, 0, feltTop + g.feltH);
+      feltGrad.addColorStop(0, '#4f1a2b');
+      feltGrad.addColorStop(0.4, '#361120');
+      feltGrad.addColorStop(1, '#190711');
+      c.fillStyle = feltGrad;
+      c.fillRect(0, feltTop, W, g.feltH);
+
+      c.save();
+      c.beginPath();
+      c.rect(0, feltTop, W, g.feltH);
+      c.clip();
+      let seed = 104729;
+      const rand = () => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 4294967296;
+      };
+      const fibres = Math.max(60, Math.round(W * 0.5));
+      for (let i = 0; i < fibres; i++) {
+        const fx = rand() * W;
+        const fy = feltTop + rand() * g.feltH;
+        const fh = Math.max(0.5, 0.5 + rand() * 1.1);
+        c.fillStyle = rand() > 0.5
+          ? `rgba(255,187,208,${(0.04 + rand() * 0.06).toFixed(3)})`
+          : `rgba(9,0,4,${(0.1 + rand() * 0.1).toFixed(3)})`;
+        c.fillRect(fx, fy, Math.max(0.5, 1 / dpr), fh);
+      }
+      c.restore();
+      c.fillStyle = 'rgba(255,206,224,0.18)';
+      c.fillRect(0, feltTop, W, 0.65);
+
+      const feltContact = c.createLinearGradient(0, g.keyTop - 2.2, 0, g.keyTop);
+      feltContact.addColorStop(0, 'rgba(0,0,0,0)');
+      feltContact.addColorStop(1, 'rgba(0,0,0,0.44)');
+      c.fillStyle = feltContact;
+      c.fillRect(0, g.keyTop - 2.2, W, 2.2);
+
+      c.restore();
+    }
+
+    /* --------------------------------------------------------------------
        Per-frame render
        -------------------------------------------------------------------- */
     render(time, nowMs = global.performance.now()) {
@@ -1008,24 +1335,24 @@
 
       const col = key.color;
       const isBlack = key.isBlack;
-      const rawW = key.w * (isBlack ? 0.94 : 0.78);
+      const rawW = key.w * (isBlack ? 0.97 : 0.84);
       const x0 = Math.round((key.center - rawW / 2) * dpr) / dpr;
       const x1 = Math.round((key.center + rawW / 2) * dpr) / dpr;
       const w = x1 - x0;
       if (w <= 1) return;
 
       const alpha = clamp(0.925 + note.velocity * 0.065, 0.94, 0.99);
-      const topCut = Math.min(6, w * 0.24);
-      const bottomCut = Math.min(4, w * 0.18);
+      const topCut = Math.min(7.5, w * 0.28);
+      const bottomCut = Math.min(6, w * 0.22);
       const bright = mix(col, ICE_WHITE, 0.48);
 
       // 1 · Soft bloom plate behind the crystal.
       const sprite = this._glowSprites[note._colorIndex] || this._glowSprites[0];
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-      ctx.globalAlpha = clamp(0.52 + note.velocity * 0.25, 0, 0.9);
-      const padX = w * 0.95;
-      const padY = Math.min(26, Math.max(9, h * 0.14));
+      ctx.globalAlpha = clamp(0.22 + note.velocity * 0.16, 0, 0.5);
+      const padX = w * 0.55;
+      const padY = Math.min(14, Math.max(5, h * 0.06));
       ctx.drawImage(sprite, x0 - padX, yStart - padY, w + padX * 2, h + padY * 2);
       ctx.restore();
 
@@ -1035,10 +1362,10 @@
       ctx.clip();
 
       const grad = ctx.createLinearGradient(0, yStart, 0, yEnd);
-      grad.addColorStop(0, rgba(mix(col, [12, 22, 64], 0.42), alpha * 0.86));
-      grad.addColorStop(0.16, rgba(mix(col, [40, 70, 160], 0.24), alpha * 0.9));
-      grad.addColorStop(0.5, rgba(col, alpha * 0.92));
-      grad.addColorStop(0.8, rgba(mix(col, [165, 224, 255], 0.42), alpha * 0.95));
+      grad.addColorStop(0, rgba(mix(col, [20, 35, 100], 0.36), alpha * 0.9));
+      grad.addColorStop(0.16, rgba(mix(col, [50, 95, 195], 0.2), alpha * 0.93));
+      grad.addColorStop(0.5, rgba(mix(col, [150, 210, 255], 0.16), alpha * 0.94));
+      grad.addColorStop(0.8, rgba(mix(col, [195, 238, 255], 0.5), alpha * 0.97));
       grad.addColorStop(0.94, rgba(bright, alpha * 0.98));
       grad.addColorStop(1, rgba([255, 255, 255], 1));
       ctx.fillStyle = grad;
@@ -1046,8 +1373,8 @@
 
       // Left bright facet, right dark facet: the prism reads in 2D.
       const leftFacet = ctx.createLinearGradient(x0, 0, x0 + w * 0.56, 0);
-      leftFacet.addColorStop(0, 'rgba(228,247,255,0.36)');
-      leftFacet.addColorStop(0.5, 'rgba(177,224,255,0.11)');
+      leftFacet.addColorStop(0, 'rgba(236,252,255,0.58)');
+      leftFacet.addColorStop(0.5, 'rgba(195,235,255,0.22)');
       leftFacet.addColorStop(1, 'rgba(155,210,255,0)');
       ctx.fillStyle = leftFacet;
       ctx.beginPath();
@@ -1060,8 +1387,8 @@
 
       const rightFacet = ctx.createLinearGradient(x0 + w * 0.55, 0, x1, 0);
       rightFacet.addColorStop(0, 'rgba(7,13,46,0)');
-      rightFacet.addColorStop(0.5, 'rgba(7,13,46,0.19)');
-      rightFacet.addColorStop(1, 'rgba(2,5,20,0.44)');
+      rightFacet.addColorStop(0.5, 'rgba(7,13,46,0.3)');
+      rightFacet.addColorStop(1, 'rgba(2,5,20,0.62)');
       ctx.fillStyle = rightFacet;
       ctx.beginPath();
       ctx.moveTo(x0 + w * 0.66, yStart);
@@ -1080,7 +1407,7 @@
           const fy = yStart + h * f;
           if (fy < yStart + 12 || fy > yEnd - 24) continue;
           const lean = (hash(note.id * 2.1 + j) - 0.5) * 0.16;
-          ctx.strokeStyle = 'rgba(225,247,255,0.2)';
+          ctx.strokeStyle = 'rgba(230,249,255,0.27)';
           ctx.lineWidth = lineW;
           ctx.beginPath();
           ctx.moveTo(x0 + w * (0.05 + lean), fy);
@@ -1102,22 +1429,28 @@
       const ridgeX = x0 + w * 0.5 - ridgeW / 2;
       const ridge = ctx.createLinearGradient(ridgeX, 0, ridgeX + ridgeW, 0);
       ridge.addColorStop(0, 'rgba(255,255,255,0)');
-      ridge.addColorStop(0.38, 'rgba(224,246,255,0.15)');
-      ridge.addColorStop(0.55, 'rgba(255,255,255,0.46)');
-      ridge.addColorStop(0.7, 'rgba(210,240,255,0.14)');
+      ridge.addColorStop(0.38, 'rgba(224,246,255,0.25)');
+      ridge.addColorStop(0.55, 'rgba(255,255,255,0.68)');
+      ridge.addColorStop(0.7, 'rgba(210,240,255,0.2)');
       ridge.addColorStop(1, 'rgba(255,255,255,0)');
       ctx.fillStyle = ridge;
       ctx.fillRect(ridgeX, yStart + 2, ridgeW, Math.max(0, h - 4));
 
       // Cool glass streak near the left third.
       const sx = x0 + w * 0.2;
-      const sw = Math.max(1, w * 0.085);
+      const sw = Math.max(0.9, w * 0.062);
       const sheen = ctx.createLinearGradient(sx - sw * 0.5, 0, sx + sw * 1.8, 0);
       sheen.addColorStop(0, 'rgba(244,252,255,0)');
-      sheen.addColorStop(0.48, 'rgba(244,252,255,0.38)');
+      sheen.addColorStop(0.48, 'rgba(248,254,255,0.52)');
       sheen.addColorStop(1, 'rgba(244,252,255,0)');
       ctx.fillStyle = sheen;
       ctx.fillRect(sx - sw, yStart + 2, sw * 2.8, Math.max(0, h - 4));
+
+      // Razor edges: white-hot left bevel, ink-dark right bevel.
+      ctx.fillStyle = 'rgba(238,252,255,0.66)';
+      ctx.fillRect(x0 + 0.7, yStart + topCut * 0.6, 1.15, Math.max(0, h - topCut * 0.6 - bottomCut * 0.8));
+      ctx.fillStyle = 'rgba(4,9,35,0.5)';
+      ctx.fillRect(x1 - 1.8, yStart + topCut * 0.6, 1.1, Math.max(0, h - topCut * 0.6 - bottomCut * 0.8));
 
       // Top glass cap (the quiet back end of the bar).
       const capH = Math.min(22, Math.max(5, h * 0.11));
@@ -1133,15 +1466,15 @@
       // Gem-cut chevron at the far end — one deliberate crystal facet.
       if (h > 34) {
         const cutH = Math.min(30, h * 0.18);
-        ctx.fillStyle = 'rgba(7,14,48,0.16)';
+        ctx.fillStyle = 'rgba(7,14,48,0.28)';
         ctx.beginPath();
         ctx.moveTo(x0 + w * 0.3, yStart);
         ctx.lineTo(x1 - w * 0.3, yStart);
         ctx.lineTo(x0 + w * 0.5, yStart + cutH);
         ctx.closePath();
         ctx.fill();
-        ctx.strokeStyle = 'rgba(233,249,255,0.3)';
-        ctx.lineWidth = Math.max(0.6, 0.85 / dpr);
+        ctx.strokeStyle = 'rgba(238,251,255,0.64)';
+        ctx.lineWidth = Math.max(0.65, 0.9 / dpr);
         ctx.beginPath();
         ctx.moveTo(x0 + w * 0.3, yStart + 1);
         ctx.lineTo(x0 + w * 0.5, yStart + cutH);
@@ -1158,6 +1491,8 @@
       lead.addColorStop(1, 'rgba(255,255,255,1)');
       ctx.fillStyle = lead;
       ctx.fillRect(x0, yEnd - leadH, w, leadH);
+      ctx.fillStyle = 'rgba(255,255,255,0.97)';
+      ctx.fillRect(x0, yEnd - 1.6, w, 1.6);
 
       // A travelling glint on longer crystals, deterministic and very quiet.
       if (h > 46 && !this.prefersReducedMotion) {
@@ -1177,11 +1512,11 @@
       // 3 · Glass outline: cool at the back, almost white at the leading edge.
       crystalPath(ctx, x0 + 0.38, yStart + 0.38, w - 0.76, h - 0.76, Math.max(0, topCut - 0.32), Math.max(0, bottomCut - 0.3));
       const outline = ctx.createLinearGradient(0, yStart, 0, yEnd);
-      outline.addColorStop(0, 'rgba(150,204,255,0.27)');
-      outline.addColorStop(0.55, 'rgba(181,222,255,0.36)');
-      outline.addColorStop(1, 'rgba(249,253,255,0.86)');
+      outline.addColorStop(0, 'rgba(165,216,255,0.48)');
+      outline.addColorStop(0.55, 'rgba(199,235,255,0.62)');
+      outline.addColorStop(1, 'rgba(252,255,255,0.98)');
       ctx.strokeStyle = outline;
-      ctx.lineWidth = Math.max(0.7, 1.0 / dpr + 0.28);
+      ctx.lineWidth = Math.max(0.84, 1.05 / dpr + 0.34);
       ctx.stroke();
     }
 
